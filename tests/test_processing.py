@@ -63,6 +63,16 @@ def test_results_are_float64(cube):
     assert spectrum_from_roi(cube, y0=0, y1=1, x0=0, x1=1).dtype == np.float64
 
 
+def test_acquisition_mask_excludes_missing_pixels(cube):
+    mask = np.zeros(cube.shape[:2], dtype=bool)
+    mask[10, 30] = True
+    image = map_from_channels(cube, 0, 4, mask)
+    assert np.isfinite(image[10, 30])
+    assert np.isnan(image[0, 0])
+    np.testing.assert_array_equal(
+        spectrum_from_roi(cube, 0, 20, 0, 40, mask), cube[10, 30].astype(np.float64))
+
+
 def test_out_of_range_raises_value_error(cube):
     H, W, C = cube.shape
     with pytest.raises(ValueError):

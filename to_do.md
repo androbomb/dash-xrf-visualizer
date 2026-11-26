@@ -77,3 +77,5 @@ the fix phase** (user constraint). F-labels refer to `audit/audit_codex.md`.
 - [x] M27 — Reference-point calibration: exact two-point line or OLS for N>2; 64 passed, 1 skipped (GPU).
 
 - [x] M28 — Theme-readable controls, line-selection heading, reversed grayscale default; 65 passed, 1 skipped (GPU).
+
+- [x] M30 — OME-TIFF/FITS converter-schema support: retain legacy readers, adapt xrfraw 0.1.4 metadata/calibration/mask, and load through notebook path, upload and URL reader paths. Real FITS/OME pair and UI uploads verified; suite 102 passed, 1 skipped. v0.1.3 sdist/wheel build and uv lock check pass. Nonuniform energy axes are displayed exactly; elemental-line integration still requires linear/manual m/q.

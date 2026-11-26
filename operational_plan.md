@@ -1,6 +1,6 @@
 # Operational plan — XRF-only visualizer (Dash / Jupyter / JAX)
 
-> **Status:** requirements implemented — M0–M28 completed 2026-11-10/13 (M3–M28 evidence in `timeline.md`).
+> **Status:** M0–M30 completed; converter-schema OME-TIFF/FITS support is documented in `scientific_notes.md` and `timeline.md`.
 > **Remaining:** Docker/Apptainer user-side tests, GPU validation, deferred items in Section 7. WSLC was reported working by the user.
 > **Repository path seen by Hermes:** `/workspace/exchange/dash-xrf-visualizer`.
 > M0 (read-only audit, 2026-11-10) verified the legacy code and the user-supplied example data; findings are recorded in `scientific_notes.md` and `timeline.md`. The decisions explicitly fixed below must not be reopened unnecessarily.
@@ -14,6 +14,7 @@ The deliverable is **an XRF-only data visualizer**, NOT a machine-learning appli
 | HDF5 XRF input | **KEEP** | M0: legacy reads dataset/key `img`, shape (H,W,C); no per-file calibration in the main path. |
 | `.npz` input | **ADD** | M0: already supported in legacy (key `img`). New contract: `img` + optional `energy` float64 vector (keV) — approved 2026-11-10. |
 | `.npy` input | **ADD** | M0: absent in legacy. Contract: channel (ADC) axis only, no implicit keV; manual m/q calibration in UI — approved 2026-11-10. |
+| Converter OME-TIFF / FITS | **ADD, narrow adapter** | `chnet-xrf-raw-data-converter==0.1.4`; retain legacy NPZ/HDF5/NPY readers; only converter schema is supported. |
 | Left panel: XRF image | **KEEP** | Derive 2-D intensity image from user-selected spectral interval. |
 | Right panel: XRF spectrum | **KEEP** | Display spectrum for current spatial region (initially full field). |
 | Spectral interval / energy ROI | **KEEP** | Changing interval recomputes the elemental/intensity map. Respect legacy bin/energy semantics. |

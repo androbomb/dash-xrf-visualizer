@@ -1,5 +1,11 @@
 # deploy/uv — environment and Jupyter kernel
 
+The project install includes `chnet-xrf-raw-data-converter==0.1.4` and its
+FITS extra (Astropy), so converter-schema `.fits` and `.ome.tif[f]` files work
+without a separate optional install. This increases the environment footprint;
+legacy NPZ/HDF5/NPY inputs remain supported. Arbitrary FITS/OME-TIFF schemas are
+not promised.
+
 Only instructions live here; the actual manifest/lock are at the repository
 root (`pyproject.toml`, `uv.lock`).
 

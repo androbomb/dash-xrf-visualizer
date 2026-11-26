@@ -504,6 +504,8 @@ def build_app(cube=None):
     state = {"cube": arr,
              "name": Path(getattr(cube, "path", "") or "cube").name,
              "energy": getattr(cube, "energy", None),
+             "mask": getattr(cube, "mask", None),
+             "metadata": getattr(cube, "metadata", None),
              "revision": 0,   # server-side dataset revision (F11)
              "result": None,  # committed ResultRecord, or None
              "map_cache": None,   # last (H, W) sum, keyed (revision, s, e)
@@ -518,7 +520,7 @@ def build_app(cube=None):
             hit = state["map_cache"]
         if hit is not None and hit[0] == key:
             return hit[1]
-        image = map_from_channels(c, s, e)
+        image = map_from_channels(c, s, e, state.get("mask"))
         with state_lock:
             state["map_cache"] = (key, image)
         return image
@@ -528,11 +530,11 @@ def build_app(cube=None):
         if pts:
             key = (revision, "pts", tuple(tuple(p) for p in pts))
             get = lambda: spectrum_from_points(c, [p[0] for p in pts],
-                                               [p[1] for p in pts])
+                                               [p[1] for p in pts], state.get("mask"))
         else:
             y0, y1, x0, x1 = roi if roi else [0, c.shape[0], 0, c.shape[1]]
             key = (revision, "roi", y0, y1, x0, x1)
-            get = lambda: spectrum_from_roi(c, y0, y1, x0, x1)
+            get = lambda: spectrum_from_roi(c, y0, y1, x0, x1, state.get("mask"))
         with state_lock:
             hit = state["spec_cache"]
         if hit is not None and hit[0] == key:
@@ -566,7 +568,7 @@ def build_app(cube=None):
             dbc.Col(md=5, children=[
                 dcc.Upload(
                     id="upload",
-                    children=html.Div("Upload .npz / .h5 / .npy (drag & drop or click)",
+                    children=html.Div("Upload .ome.tif[f] / .fits / .npz / .h5 / .npy (drag & drop or click)",
                                       style={"display": "inline-block", "width": "100%",
                                              "lineHeight": "50px", "border": "1px dashed #999",
                                              "textAlign": "center"}),
@@ -1292,14 +1294,18 @@ def build_app(cube=None):
             msg, cname = (f"Loaded {name} — {h} x {w} x {c}",
                           f"— {name} ({h} x {w} x {c})")
         file_m = file_q = None
+        file_calibration = None
         if cube is not None and getattr(cube, "energy", None) is not None:
             file_m, file_q = _fit_energy_grid(cube.energy)
-        cal_msg = (f"File energy axis: m = {file_m:.17g}, q = {file_q:.17g} keV "
-                   f"(linear fit) — Apply calibration to use it"
-                   if file_m is not None else "")
+            channel = np.arange(len(cube.energy), dtype=np.float64)
+            if np.allclose(cube.energy, file_m * channel + file_q, rtol=1e-10, atol=1e-10):
+                file_calibration = {"m": file_m, "q": file_q}
+        cal_msg = (f"Imported file energy axis active: m = {file_m:.17g}, q = {file_q:.17g} keV"
+                   if file_calibration else
+                   "Imported non-uniform energy axis active" if cube is not None and cube.energy is not None else "")
         return (msg, cname, (gen or 0) + 1,
                 None, None,
-                None, [], 0,
+                file_calibration, [], 0,
                 [0, h, 0, w], [0, c], [],
                 {"zmin": None, "zmax": None},
                 0, h, 0, w, 0, c,
@@ -1347,7 +1353,7 @@ def build_app(cube=None):
         if ctx.triggered_id == "change-file":
             with state_lock:
                 state["cube"], state["name"] = None, ""
-                state["energy"] = None
+                state["energy"], state["mask"], state["metadata"] = None, None, None
                 state["revision"] += 1
                 state["result"] = None
             return _commit_load(None, "", gen)
@@ -1371,6 +1377,7 @@ def build_app(cube=None):
         with state_lock:
             state["cube"], state["name"] = arr, name
             state["energy"] = cube.energy
+            state["mask"], state["metadata"] = cube.mask, cube.metadata
             state["revision"] += 1
             state["result"] = None
         return _commit_load(arr, name, gen, cube)

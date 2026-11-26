@@ -1,7 +1,7 @@
 [project]
 name = "xrf-visualizer"
-version = "0.1.2"
-description = "Plotly Dash visualizer for XRF cubes (HDF5/.npz/.npy): 2-D map + spectrum with spectral-interval and ROI selection."
+version = "0.1.3"
+description = "Plotly Dash visualizer for XRF cubes (OME-TIFF/FITS/HDF5/NPZ/NPY): 2-D map + spectrum with spectral-interval and ROI selection."
 authors = [{ name = "Alessandro Bombini" }]
 readme = "README.md"
 license = "MIT"
@@ -24,6 +24,7 @@ dependencies = [
     "dash",
     "plotly",
     "dash-bootstrap-components>=2.0.4",
+    "chnet-xrf-raw-data-converter[fits]==0.1.4",
 ]
 
 [project.urls]

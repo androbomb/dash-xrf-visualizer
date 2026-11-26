@@ -6,6 +6,25 @@ the read-only audit of 2026-11-10 (legacy code + example files); facts marked
 
 ## Data cube schema (M0, from legacy code + `data_example/`)
 
+### Converter formats (M30, 2026-11-26)
+
+- `.ome.tif[f]` and `.fits`/`.fit` use the public readers in
+  `chnet-xrf-raw-data-converter==0.1.4`; these are its converter schema, not
+  arbitrary OME-TIFF/FITS files. Legacy NPZ/HDF5/NPY readers remain supported.
+- Cube counts remain `(H,W,C)` and are not calibrated or rebinned by this app.
+  Converter energy, calibration metadata, spatial axes, full metadata and
+  acquisition mask are retained. `False` mask pixels are excluded from
+  reductions and shown transparent in maps; valid zero-count pixels remain 0.
+- Explicit energy vectors take precedence over calibration/WCS, with a warning
+  on disagreement. A linear vector can populate m/q; nonuniform vectors remain
+  explicit and are not represented as a linear calibration. Manual calibration
+  remains a plot-axis override and does not change counts. Elemental line
+  integration uses linear m/q; for a nonuniform vector the user must supply a
+  manual linear calibration before using that feature.
+- Verified with the real 512-channel Ragazzo-triste FITS/OME-TIFF pair:
+  `(145,215,512)`, count values and masks match exactly; selected ROI spectra
+  match. Real corpus is git-ignored under `data_example/xrfraw-format-check/`.
+
 - Cube: 3-D array, **shape (H, W, C)** — rows, columns, spectral channels last.
   Legacy key: `img` (HDF5 dataset / .npz key); the key name was env-overridable
   in legacy (`NAME_OF_IMAGE_IN_FILE`, default `img`).

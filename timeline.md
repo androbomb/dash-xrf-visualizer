@@ -220,3 +220,10 @@ been performed as part of creating these templates. Do not invent entries.
 - **Decisions:** F10 (URL destination restriction) stays open, separate user decision. `example.ipynb` untouched. No push performed (user constraint for the whole fix phase).
 - **Limitations / blockers:** browser/Jupyter visual check not available in this environment; dash 4.5 quirk documented in tests — `ctx.triggered_id` only exists inside a request, so `_on_load` tests go through the HTTP endpoint.
 - **Next:** step 2 of the approved audit fix plan (F3–F7 group, sync per step).
+
+### 2026-11-26 — M30: converter OME-TIFF/FITS support (completed)
+
+- **Work:** add `chnet-xrf-raw-data-converter[fits]==0.1.4`; retain legacy formats and extend NPZ/HDF5 converter metadata support; add FITS/OME readers with metadata size preflight, energy precedence, masks, and upload support. Imported linear energy axes activate automatically; nonuniform axes remain explicit.
+- **Evidence:** real Ragazzo-triste pair has matching `(145,215,512)` counts, mask, axes and ROI spectrum; full suite → 99 passed, 1 skipped. README and scientific notes updated.
+- **Verification:** full suite → 102 passed, 1 skipped (GPU); real FITS/OME pair counts/mask/axes/ROI agree; both formats uploaded through Dash and mask-aware map values verified; `uv lock --check`, `git diff --check`, and `uv build` pass. Wheel METADATA declares `chnet-xrf-raw-data-converter[fits]==0.1.4`.
+- **Limit:** elemental line integration expects linear/manual m/q; nonuniform imported energy axes remain exact for map/spectrum display but need a manual linear calibration for line integration. `twine check` unavailable because Twine is not installed. No commit or push; keep `example.ipynb` untouched.

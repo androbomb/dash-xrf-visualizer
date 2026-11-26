@@ -25,17 +25,18 @@ def _on_device(cube):
     return jax.device_put(jnp.asarray(cube), current_device())
 
 
-def map_from_channels(cube, ch_start, ch_end):
+def map_from_channels(cube, ch_start, ch_end, mask=None):
     """Plain float64 sum of channels [ch_start:ch_end] -> (H, W) map."""
     c = cube.shape[-1]
     s, e = int(ch_start), int(ch_end)
     if not (0 <= s <= e <= c):
         raise ValueError(f"channel interval [{s}:{e}] outside [0:{c}]")
     a = _on_device(cube)[..., s:e]
-    return np.asarray(jnp.sum(a, axis=-1, dtype=_F64))
+    result = np.asarray(jnp.sum(a, axis=-1, dtype=_F64))
+    return np.where(np.asarray(mask, dtype=bool), result, np.nan) if mask is not None else result
 
 
-def spectrum_from_roi(cube, y0, y1, x0, x1):
+def spectrum_from_roi(cube, y0, y1, x0, x1, mask=None):
     """Plain float64 sum of ROI rows y [y0:y1), cols x [x0:x1) -> (C,) spectrum."""
     h, w = cube.shape[:2]
     y0, y1, x0, x1 = int(y0), int(y1), int(x0), int(x1)
@@ -44,10 +45,12 @@ def spectrum_from_roi(cube, y0, y1, x0, x1):
     if not (0 <= x0 <= x1 <= w):
         raise ValueError(f"col range [{x0}:{x1}] outside [0:{w}]")
     a = _on_device(cube)[y0:y1, x0:x1, :]
+    if mask is not None:
+        a = a * jnp.asarray(mask, dtype=bool)[y0:y1, x0:x1, None]
     return np.asarray(jnp.sum(a, axis=(0, 1), dtype=_F64))
 
 
-def spectrum_from_points(cube, rows, cols):
+def spectrum_from_points(cube, rows, cols, mask=None):
     """Plain float64 sum of the given (row, col) pixels -> (C,) spectrum."""
     h, w, c = cube.shape
     if len(rows) != len(cols):
@@ -59,6 +62,8 @@ def spectrum_from_points(cube, rows, cols):
     if not rows:
         return np.zeros(c, dtype=np.float64)
     a = _on_device(cube)[np.asarray(rows), np.asarray(cols), :]
+    if mask is not None:
+        a = a * jnp.asarray(mask, dtype=bool)[np.asarray(rows), np.asarray(cols), None]
     return np.asarray(jnp.sum(a, axis=0, dtype=_F64))
 
 

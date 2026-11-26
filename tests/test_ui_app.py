@@ -768,6 +768,33 @@ def test_on_load_upload(empty_app, cube):
                                   map_from_channels(cube, 0, C))
 
 
+@pytest.mark.parametrize("filename", [
+    "Ragazzo-triste_area4_centrodx_38-80.ome.tif",
+    "Ragazzo-triste_area4_centrodx_38-80.fits",
+])
+def test_real_converter_upload_uses_mask_for_map(empty_app, filename):
+    from xrf_visualizer.data import load_cube
+    path = Path(__file__).parent.parent / "data_example" / "xrfraw-format-check" / filename
+    if not path.exists():
+        pytest.skip("real converter corpus is git-ignored and optional")
+    loaded = load_cube(path)
+    payload = "data:image/tiff;base64," + base64.b64encode(path.read_bytes()).decode()
+    out = _load_via_http(empty_app, "upload.contents",
+                         inputs={"upload.contents": payload},
+                         states={"upload.filename": path.name})
+    assert out[0].startswith("Loaded ")
+    image = _http_callback(empty_app, "map.figure",
+        {"ch-store.data": [0, loaded.array.shape[-1]],
+         "roi-store.data": [0, loaded.array.shape[0], 0, loaded.array.shape[1]], "points-store.data": [],
+         "log.value": [], "gen.data": out[2]},
+        {"colorscale.value": "Viridis", "scale-store.data": {},
+         "cal-store.data": None, "xmode-store.data": False}, "gen.data")
+    actual = _plotly_array(image["data"][0]["z"])
+    assert np.isnan(actual[~loaded.mask]).all()
+    np.testing.assert_array_equal(actual[loaded.mask],
+                                  loaded.array.sum(axis=-1)[loaded.mask])
+
+
 def test_on_load_upload_bad_bytes(empty_app, cube):
     payload = "data:application/octet-stream;base64," + base64.b64encode(b"not a cube").decode()
     out = _load_via_http(empty_app, "upload.contents",
@@ -1002,10 +1029,10 @@ def test_load_shows_file_calibration_in_m_q_fields():
                           "gen.data": 0},
                          "upload.contents")
     assert "Loaded cube.npz — 2 x 3 x 4" in out[0]
-    assert out[5] is None  # cal-store stays unset until the user applies it
+    assert out[5] == pytest.approx({"m": 1.0, "q": 0.5})
     assert float(out[-2]) == pytest.approx(1.0, abs=1e-9)
     assert float(out[-1]) == pytest.approx(0.5, abs=1e-9)
-    assert "File energy axis" in out[23]
+    assert "energy axis active" in out[23]
 
 
 if __name__ == "__main__":

@@ -127,8 +127,12 @@ restart the kernel and recreate `app` after a code update.
 
 ## Data formats
 
+- `.ome.tif` / `.ome.tiff` and `.fits` / `.fit`: converter-schema files
+  written by `chnet-xrf-raw-data-converter` (OME-TIFF and FITS are not treated
+  as arbitrary microscopy/astronomy files). Counts load as (H, W, C); masks,
+  spatial axes and available calibration/metadata are retained.
 - `.h5` / `.npz`: dataset/key `img`, 3-D array, shape (H, W, C), channels last;
-  `.npz` may carry an optional `energy` vector (float64, keV).
+  converter exports also retain optional axes, mask, metadata and energy.
 - `.npy`: single 3-D array, channel (ADC) axis only.
 - Uncalibrated files display the channel axis; the UI provides manual
   calibration `E(i) = m·i + q` (m in keV/channel, q in keV); m and q accept
@@ -214,7 +218,7 @@ host, 2026-11-10). GPU is an opt-in, NOT TESTED variant —
 
 - `build_app(cube=None)` starts empty: both panels show "no cube loaded"
   until a file is loaded.
-- Upload: drag & drop or click, `.npz` / `.h5` / `.npy` — validated with
+- Upload: drag & drop or click, `.ome.tif[f]` / `.fits` / `.npz` / `.h5` / `.npy` — validated with
   the same readers as `load_cube`. Unknown extensions are rejected;
   nameless files are recognized by magic bytes.
 - Link: paste an http(s) direct download link (Zenodo, ownCloud/nextCloud

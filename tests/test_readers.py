@@ -44,6 +44,23 @@ def test_load_h5_and_npy_match_npz():
         np.testing.assert_array_equal(cube.array, ref)
 
 
+def test_real_converter_fits_and_ome_match_when_available():
+    root = DATA_EXAMPLE / "xrfraw-format-check"
+    fits_path = root / "Ragazzo-triste_area4_centrodx_38-80.fits"
+    ome_path = root / "Ragazzo-triste_area4_centrodx_38-80.ome.tif"
+    if not fits_path.exists() or not ome_path.exists():
+        pytest.skip("real converter FITS/OME-TIFF corpus is git-ignored and optional")
+    fits_cube, ome_cube = load_cube(fits_path), load_cube(ome_path)
+    assert fits_cube.array.shape == ome_cube.array.shape == (145, 215, 512)
+    assert fits_cube.mask.shape == ome_cube.mask.shape == (145, 215)
+    np.testing.assert_array_equal(fits_cube.array, ome_cube.array)
+    np.testing.assert_array_equal(fits_cube.mask, ome_cube.mask)
+    np.testing.assert_array_equal(fits_cube.x_axis, ome_cube.x_axis)
+    np.testing.assert_array_equal(fits_cube.y_axis, ome_cube.y_axis)
+    np.testing.assert_array_equal(fits_cube.array[10:20, 30:40].sum((0, 1)),
+                                  ome_cube.array[10:20, 30:40].sum((0, 1)))
+
+
 def test_npz_with_energy(tmp_path):
     src = np.load(FIXTURES / "synthetic_cube.npz", allow_pickle=False)
     energy = np.linspace(0.5, 38.5, C)
