@@ -27,6 +27,11 @@ dependencies = [
     "chnet-xrf-raw-data-converter[fits]==0.1.4",
 ]
 
+[project.optional-dependencies]
+# Optional PCA / fuzzy-GK analysis engine (audit/clustering_handoff); base
+# install keeps working without it (accordion simply absent).
+clustering = ["xrf-fgk==0.1.0"]
+
 [project.urls]
 Homepage = "https://github.com/androbomb/dash-xrf-visualizer"
 Repository = "https://github.com/androbomb/dash-xrf-visualizer"

@@ -53,6 +53,9 @@ from ..processing import (
     spectrum_from_roi,
 )
 from .results import ResultRecord, try_commit
+from ..processing.clustering import (
+    clustering_available, compute_gk, compute_pca,
+    dominant_cluster_map, spatial_map)
 
 _COLORSCALES = ("Greys_r", "Viridis", "Plasma", "Hot", "Jet")
 _ACCENT = "#4196B4"  # legacy infn_lightblue
@@ -303,10 +306,12 @@ def _parse_calibration_point(channel, energy):
     return {"channel": int(x), "energy": y}
 
 
-def _elemental_map_figure(image, title, zmin, zmax, colorscale="Greys_r", log=False):
+def _elemental_map_figure(image, title, zmin, zmax, colorscale="Greys_r", log=False,
+                          color_label="sum"):
+    # type: (np.ndarray, str, float, float, "str | list", bool, str) -> go.Figure
     shown = np.log1p(image) if log else image
     fig = px.imshow(shown, color_continuous_scale=colorscale or "Greys_r", aspect="equal",
-                    labels={"x": "x (col)", "y": "y (row)", "color": "sum"})
+                    labels={"x": "x (col)", "y": "y (row)", "color": color_label})
     if log:
         zmin, zmax = np.log1p(max(0.0, zmin)), np.log1p(max(0.0, zmax))
     if zmin == zmax:
@@ -493,6 +498,156 @@ def _empty_figure(label):
     return fig
 
 
+# ------------------------------------------- optional clustering (xrf-fgk) ---
+_MEMBERSHIP_CMAPS = ("Gray", "Viridis", "Jet", "Reds", "Blues", "Greens", "Yellows")
+_MEMBERSHIP_SCALES = {  # canonical names pass through unchanged
+    "Gray": [[0., "#000000"], [1., "#ffffff"]],
+    "Yellows": [[0., "#fffde7"], [0.5, "#fdd835"], [1., "#827717"]],
+}
+
+
+def _variance_figure(ratios, n_pca):
+    """Individual + cumulative explained variance. The preview shows the M
+    computed components; the ratio is relative to the TOTAL variance of the
+    selected matrix, so the last cumulative point is <= 100%."""
+    ratios = np.asarray(ratios, dtype=float)
+    n_pca = max(1, min(int(n_pca), len(ratios)))
+    pcs = np.arange(1, len(ratios) + 1)
+    fig = go.Figure()
+    fig.add_bar(x=pcs, y=100 * ratios, name="Individual")
+    fig.add_scatter(x=pcs, y=100 * np.cumsum(ratios), mode="lines+markers",
+                    name="Cumulative")
+    fig.add_vline(x=n_pca, line_dash="dash", line_color="#f6c344",
+                  annotation_text=f"{n_pca} retained")
+    fig.update_layout(xaxis_title="Principal component",
+                      yaxis_title="Explained variance (%)", yaxis_range=[0, 100],
+                      title=f"{100 * ratios[:n_pca].sum():.1f}% of total variance retained "
+                            f"(first {len(ratios)} PCs shown)",
+                      margin=dict(l=55, r=15, t=55, b=40))
+    return fig
+
+
+def _labels_figure(z, k):
+    """Dominant-cluster map: exactly K discrete colors for labels 1..K."""
+    colors = sample_colorscale("Turbo", [i / (k - 1) for i in range(k)])
+    scale = [[b, c] for i, c in enumerate(colors) for b in (i / k, (i + 1) / k)]
+    fig = px.imshow(z, color_continuous_scale=scale, aspect="equal",
+                    labels={"x": "x (col)", "y": "y (row)", "color": "cluster"})
+    fig.update_coloraxes(cmin=0.5, cmax=k + 0.5,
+                     colorbar=dict(tickvals=[0.5 + i for i in range(k)],
+                                   ticktext=[f"Cluster {i + 1}" for i in range(k)]))
+    fig.update_layout(title="Dominant cluster (argmax membership)",
+                      margin=dict(l=40, r=10, t=55, b=30))
+    return fig
+
+
+def _membership_figure(z, cluster, cmap="Gray"):
+    return _elemental_map_figure(z, f"Cluster {cluster} membership", 0.0, 1.0,
+                                 colorscale=_MEMBERSHIP_SCALES.get(cmap, cmap),
+                                 color_label="membership")
+
+
+def _analysis_selection(cube, acq_mask, roi, ch, scope_spatial, scope_spectral):
+    """Resolve the analysis selection: (H, W) boolean mask + increasing
+    original channel indices. Zoom/pan state is never applied here."""
+    if cube is None:
+        raise ValueError("Load a cube first")
+    h, w, c = cube.shape
+    base = acq_mask if acq_mask is not None else np.ones((h, w), bool)
+    if scope_spatial == "roi":
+        y0, y1, x0, x1 = (int(v) for v in (roi or [0, h, 0, w]))
+        box = np.zeros((h, w), bool)
+        box[max(0, min(y0, h)):max(0, min(y1, h)),
+            max(0, min(x0, w)):max(0, min(x1, w))] = True
+        mask = base & box
+    else:
+        mask = base
+    if scope_spectral == "interval":
+        s, e = (int(v) for v in (ch or [0, c]))
+        if not 0 <= s < e <= c:
+            raise ValueError("Empty channel interval — set a valid interval first")
+        channels = np.arange(s, e)
+    else:
+        channels = np.arange(c)
+    return mask, channels
+
+
+def _membership_card(cluster, figure=None):
+    return dbc.Card(dbc.CardBody([
+        dbc.Label(f"Cluster {cluster} colorscale"),
+        dcc.Dropdown(id={"type": "analysis-membership-cmap", "cluster": cluster},
+                     options=[{"label": n, "value": n} for n in _MEMBERSHIP_CMAPS],
+                     value="Gray", clearable=False),
+        dcc.Graph(id={"type": "analysis-membership-plot", "cluster": cluster},
+                  figure=figure)],
+        className="mb-2"))
+
+
+def _clustering_panel():
+    """Optional spectral-analysis accordion (mounted only when the xrf-fgk
+    extra is installed). No computation at open time: placeholders until
+    Run PCA / Run clustering."""
+    def number(label, ident, value, minimum, step=1):
+        # type: (str, str, float, "int | float", float) -> dbc.Col
+        return dbc.Col([dbc.Label(label, html_for=ident),
+                        dbc.Input(id=ident, type="number", value=value,
+                                  min=minimum, step=step)], xs=6, md=3)
+    return dbc.Accordion([
+        dbc.AccordionItem([
+            html.P("Analyze the selected spectra with PCA, then fuzzy-GK-cluster "
+                   "the retained PCA scores."),
+            dbc.Row([
+                dbc.Col([dbc.Label("Spatial scope"), dcc.Dropdown(
+                    id="analysis-spatial-scope", options=[
+                        {"label": "Full acquired map", "value": "full"},
+                        {"label": "Current ROI", "value": "roi"}],
+                    value="full", clearable=False)], md=6),
+                dbc.Col([dbc.Label("Spectral scope"), dcc.Dropdown(
+                    id="analysis-spectral-scope", options=[
+                        {"label": "Full spectrum", "value": "full"},
+                        {"label": "Current interval", "value": "interval"}],
+                    value="full", clearable=False)], md=6),
+            ], className="g-2 mb-2"),
+            html.Div(id="analysis-input-summary", role="status", className="small"),
+            html.H5("1. Principal component analysis", style={"color": _ACCENT}),
+            dbc.Row([number("Retained PCs (N_pca)", "analysis-n-pca", 5, 1)],
+                    className="g-2"),
+            dbc.Checklist(id="analysis-standardize", options=[
+                {"label": "Standardize each energy channel across pixels",
+                 "value": "yes"}], value=["yes"],
+                labelStyle={"color": "var(--bs-body-color)"}),
+            dbc.Button("Run PCA", id="analysis-run-pca", n_clicks=0, disabled=True,
+                       color="primary", className="my-2"),
+            html.Div(id="analysis-pca-status", role="status", className="small"),
+            dcc.Graph(id="analysis-variance",
+                      figure={"data": [], "layout": {"title": "Run PCA to view explained variance"}}),
+            dbc.Row(className="g-2 align-items-center", children=[
+                dbc.Col(dbc.Button("Previous", id="analysis-pc-prev", n_clicks=0,
+                                   outline=True, color="secondary"), width="auto"),
+                dbc.Col(html.Span(id="analysis-pc-position"), width="auto"),
+                dbc.Col(dbc.Button("Next", id="analysis-pc-next", n_clicks=0,
+                                   outline=True, color="secondary"), width="auto"),
+            ]),
+            dcc.Graph(id="analysis-pc-map",
+                      figure={"data": [], "layout": {"title": "Run PCA to view the score maps"}}),
+            html.Hr(),
+            html.H5("2. Fuzzy Gustafson–Kessel clustering", style={"color": _ACCENT}),
+            dbc.Row([number("Clusters (K)", "analysis-k", 4, 2),
+                     number("Fuzzifier (m)", "analysis-m", 2.3, 1.01, 0.1),
+                     number("Maximum iterations", "analysis-max-iter", 200, 1),
+                     number("Random seed", "analysis-seed", 0, 0)], className="g-2"),
+            dbc.Button("Run clustering", id="analysis-run-gk", n_clicks=0, disabled=True,
+                       color="primary", className="my-2"),
+            html.Div(id="analysis-gk-status", role="status", className="small"),
+            html.P("Cluster IDs are categorical. Membership values are not "
+                   "calibrated probabilities.", className="small"),
+            dcc.Graph(id="analysis-labels",
+                      figure={"data": [], "layout": {"title": "Run clustering to view the dominant-cluster map"}}),
+            html.Div(id="analysis-membership-gallery"),
+        ], title="Spectral analysis · PCA & fuzzy clustering", item_id="spectral-analysis"),
+    ], id="analysis-accordion", start_collapsed=True)
+
+
 def build_app(cube=None):
     """Dash app for an XRF cube. Run with app.run(...) or
     app.run(jupyter_mode=True) inside a notebook.
@@ -509,7 +664,10 @@ def build_app(cube=None):
              "revision": 0,   # server-side dataset revision (F11)
              "result": None,  # committed ResultRecord, or None
              "map_cache": None,   # last (H, W) sum, keyed (revision, s, e)
-             "spec_cache": None}  # last (C,) sum, keyed (revision, selection)
+             "spec_cache": None,  # last (C,) sum, keyed (revision, selection)
+             "pca": None,   # committed PCAState (xrf-fgk extra) or None
+             "gk": None,    # committed ClusteringState or None
+             "clustering_sig": None}  # selection signature the results belong to
     state_lock = threading.Lock()  # guards revision bump, result commit, cache slots
 
     def _cached_map_image(c, revision, s, e):
@@ -544,7 +702,13 @@ def build_app(cube=None):
             state["spec_cache"] = (key, spec)
         return spec
     H, W, C = arr.shape if arr is not None else (0, 0, 0)
-    app = _XrfDash(__name__, external_stylesheets=[dbc.themes.DARKLY])
+    app = _XrfDash(__name__, external_stylesheets=[dbc.themes.DARKLY],
+                   assets_folder=str(Path(__file__).parent / "assets"))
+    # Optional spectral-analysis accordion: mounted only when the xrf-fgk
+    # extra is installed, so the base app stays byte-for-byte identical.
+    clustering_children = ([_clustering_panel(),
+                            dcc.Store(id="analysis-pc-index", data=0)]
+                           if clustering_available() else [])
     app.layout = dbc.Container(fluid=True, style=_DASH_DARK_VARS, children=[
         dbc.Row([
             dbc.Col([
@@ -714,6 +878,7 @@ def build_app(cube=None):
             dbc.Col(dcc.Graph(id="elemental-spectrum", responsive=True), md=6),
         ]),
         html.Div(id="msg", style={"color": "orange"}),
+        *clustering_children,
         dcc.Store(id="roi-store", data=[0, H, 0, W]),
         dcc.Store(id="ch-store", data=[0, C]),
         dcc.Store(id="points-store", data=[]),
@@ -1356,6 +1521,7 @@ def build_app(cube=None):
                 state["energy"], state["mask"], state["metadata"] = None, None, None
                 state["revision"] += 1
                 state["result"] = None
+                state["pca"], state["gk"] = None, None
             return _commit_load(None, "", gen)
         if ctx.triggered_id == "load-url":
             if not (url and url.strip()):
@@ -1380,6 +1546,230 @@ def build_app(cube=None):
             state["mask"], state["metadata"] = cube.mask, cube.metadata
             state["revision"] += 1
             state["result"] = None
+            state["pca"], state["gk"] = None, None
         return _commit_load(arr, name, gen, cube)
+
+    # --- Spectral analysis: PCA + fuzzy GK (xrf-fgk extra) -------------------
+    # Synchronous callbacks on the single app-instance state; results are
+    # committed only if the dataset/selection is still current (F11 pattern).
+    if clustering_available():
+        @app.callback([Output("analysis-input-summary", "children"),
+                       Output("analysis-n-pca", "max"),
+                       Output("analysis-run-pca", "disabled"),
+                       Output("analysis-run-gk", "disabled", allow_duplicate=True),
+                       Output("analysis-pca-status", "children", allow_duplicate=True),
+                       Output("analysis-gk-status", "children", allow_duplicate=True),
+                       Output("analysis-variance", "figure", allow_duplicate=True),
+                       Output("analysis-pc-map", "figure", allow_duplicate=True),
+                       Output("analysis-pc-index", "data", allow_duplicate=True),
+                       Output("analysis-labels", "figure", allow_duplicate=True),
+                       Output("analysis-membership-gallery", "children", allow_duplicate=True)],
+                      Input("gen", "data"), Input("roi-store", "data"), Input("ch-store", "data"),
+                      Input("analysis-spatial-scope", "value"),
+                      Input("analysis-spectral-scope", "value"),
+                      Input("analysis-n-pca", "value"),
+                      Input("analysis-standardize", "value"),
+                      Input("analysis-k", "value"), Input("analysis-m", "value"),
+                      Input("analysis-max-iter", "value"), Input("analysis-seed", "value"),
+                      prevent_initial_call="initial_duplicate")
+        def _analysis_controls(gen, roi, ch, scope_spatial, scope_spectral,
+                               n_pca, std, k, m, it, seed):
+            """Single invalidation point: a changed selection clears both
+            results; parameter-only changes mark GK stale (spec table)."""
+            with state_lock:
+                c, acq = state["cube"], state["mask"]
+            try:
+                mask, channels = _analysis_selection(c, acq, roi, ch,
+                                                     scope_spatial, scope_spectral)
+            except ValueError as err:
+                with state_lock:
+                    state["pca"], state["gk"], state["clustering_sig"] = None, None, None
+                return (str(err), 512, True, True, "", "",
+                        _empty_figure("Run PCA to view explained variance"),
+                        _empty_figure("Run PCA to view the score maps"), 0,
+                        _empty_figure("Run clustering to view the dominant-cluster map"), [])
+            n_sel, d = int(mask.sum()), len(channels)
+            # Resolved selection (not raw controls): a zoom with scope "full"
+            # must not invalidate, while the same zoom with scope "roi" does.
+            sig = (gen, scope_spatial,
+                   tuple(int(v) for v in roi) if scope_spatial == "roi" else (),
+                   tuple(int(v) for v in ch) if scope_spectral == "interval" else (),
+                   bool("yes" in (std or [])))
+            with state_lock:
+                if state["clustering_sig"] != sig:
+                    state["pca"], state["gk"], state["clustering_sig"] = None, None, sig
+                    cleared = True
+                else:
+                    cleared = False
+                pca, gk = state["pca"], state["gk"]
+            n_pca_i = int(n_pca or 0)
+            rank_bound = max(0, min(n_sel - 1, d))
+            gk_stale = gk is not None and gk.params != (
+                n_pca_i, int(k or 0), float(m or 2.3), int(it or 200), int(seed or 0))
+            if pca is None:
+                if n_sel < 2:
+                    pca_status = "Need at least 2 selected pixels"
+                else:
+                    pca_status = ""
+                variance_fig = _empty_figure("Run PCA to view explained variance")
+                pc_fig, pc_index = _empty_figure("Run PCA to view the score maps"), 0
+            elif n_pca_i > pca.n_computed:
+                pca_status = (f"N_pca {n_pca_i} exceeds preview M = {pca.n_computed} — "
+                              f"run PCA again to compute more components")
+                variance_fig = _empty_figure(pca_status)
+                pc_fig, pc_index = _empty_figure("Run PCA first"), 0
+            else:
+                pca_status = (f"PCA: {pca.n_computed} computed, {n_pca_i} retained "
+                              f"({pca.backend}, standardize={pca.standardize})")
+                variance_fig = _variance_figure(pca.explained_variance_ratio, n_pca_i)
+                pc_fig, pc_index = no_update, no_update  # PC callback redraws
+            if gk is None:
+                gk_status = ""
+            elif gk_stale:
+                gk_status = "Stale: parameters changed — run clustering again"
+            else:
+                gk_status = (f"GK: K={gk.k}, m={gk.m:g}, {gk.n_iter} iterations, "
+                             f"final objective {gk.objective:.4g}"
+                             + ("" if gk.converged else " — NOT converged (diagnostic)"))
+            return (f"{n_sel:,} pixels × {d} channels (selected)",
+                    rank_bound or 512,
+                    c is None,
+                    pca is None or n_pca_i > pca.n_computed,
+                    pca_status, gk_status, variance_fig,
+                    _empty_figure("Run PCA to view the score maps") if cleared else pc_fig,
+                    0 if cleared else pc_index,
+                    _empty_figure("Run clustering to view the dominant-cluster map")
+                    if cleared else no_update,
+                    [] if cleared else no_update)
+
+        @app.callback([Output("analysis-pca-status", "children", allow_duplicate=True),
+                       Output("analysis-variance", "figure", allow_duplicate=True),
+                       Output("analysis-pc-index", "data", allow_duplicate=True),
+                       Output("analysis-run-gk", "disabled", allow_duplicate=True)],
+                      Input("analysis-run-pca", "n_clicks"),
+                      State("analysis-n-pca", "value"),
+                      State("analysis-standardize", "value"),
+                      State("gen", "data"), State("roi-store", "data"),
+                      State("ch-store", "data"),
+                      State("analysis-spatial-scope", "value"),
+                      State("analysis-spectral-scope", "value"),
+                      prevent_initial_call=True)
+        def _run_pca(_n, n_pca, std, _gen, roi, ch, scope_spatial, scope_spectral):
+            with state_lock:
+                c, revision, acq, name = (state["cube"], state["revision"],
+                                          state["mask"], state["name"])
+            if c is None:
+                return "Load a cube first", no_update, no_update, True
+            try:
+                mask, channels = _analysis_selection(c, acq, roi, ch,
+                                                     scope_spatial, scope_spectral)
+                result = compute_pca(c, mask=mask, channels=channels,
+                                     n_pca=int(n_pca or 1),
+                                     dataset_revision=f"rev{revision}:{name}",
+                                     standardize=bool("yes" in (std or [])))
+            except ValueError as err:
+                with state_lock:
+                    pca0 = state["pca"]
+                return (f"PCA: {err}", no_update, no_update,
+                        pca0 is None or int(n_pca or 1) > pca0.n_computed)
+            # F11: the dataset changed while we computed — never publish it.
+            with state_lock:
+                if state["revision"] != revision:
+                    return ("Dataset changed during compute — run PCA again",
+                            no_update, no_update, True)
+                state["pca"] = result
+                state["gk"] = None
+            retained = max(1, min(int(n_pca or 1), result.n_computed))
+            return (f"PCA: {result.n_computed} components computed, {retained} retained — "
+                    f"{int(mask.sum()):,} pixels × {len(channels)} channels "
+                    f"({result.backend}, standardize={result.standardize})",
+                    _variance_figure(result.explained_variance_ratio, retained), 0,
+                    False)
+
+        @app.callback(Output("analysis-pc-index", "data", allow_duplicate=True),
+                      Input("analysis-pc-prev", "n_clicks"),
+                      Input("analysis-pc-next", "n_clicks"),
+                      State("analysis-pc-index", "data"), State("analysis-n-pca", "value"),
+                      prevent_initial_call=True)
+        def _pc_navigate(_prev, _next, index, n_pca):
+            count = int(n_pca or 0)
+            if not count:
+                return 0
+            step = -1 if ctx.triggered_id == "analysis-pc-prev" else 1
+            return (int(index or 0) + step) % count
+
+        @app.callback([Output("analysis-pc-map", "figure", allow_duplicate=True),
+                       Output("analysis-pc-position", "children")],
+                      Input("analysis-pc-index", "data"),
+                      Input("analysis-n-pca", "value"), Input("gen", "data"),
+                      prevent_initial_call="initial_duplicate")
+        def _pc_figure(index, n_pca, _gen):
+            pca = state.get("pca")
+            n_pca_i = int(n_pca or 0)
+            if pca is None:
+                return _empty_figure("Run PCA to view the score maps"), ""
+            if not n_pca_i or n_pca_i > pca.n_computed:
+                return _empty_figure("Run PCA first"), ""
+            i = max(0, min(int(index or 0), n_pca_i - 1))
+            z = spatial_map(pca.scores[:, i], pca.mask)
+            finite = z[np.isfinite(z)]
+            limit = float(np.max(np.abs(finite))) if finite.size else 1.0
+            fig = _elemental_map_figure(z, f"PC {i + 1} scores (symmetric scale)",
+                                        -limit, limit, colorscale="RdBu",
+                                        color_label="score")
+            return fig, f"PC {i + 1} / {n_pca_i}"
+
+        @app.callback([Output("analysis-gk-status", "children", allow_duplicate=True),
+                       Output("analysis-labels", "figure", allow_duplicate=True),
+                       Output("analysis-membership-gallery", "children", allow_duplicate=True)],
+                      Input("analysis-run-gk", "n_clicks"),
+                      State("analysis-n-pca", "value"), State("analysis-k", "value"),
+                      State("analysis-m", "value"), State("analysis-max-iter", "value"),
+                      State("analysis-seed", "value"),
+                      prevent_initial_call=True)
+        def _run_gk(_n, n_pca, k, m, it, seed):
+            with state_lock:
+                pca, revision = state["pca"], state["revision"]
+            if pca is None:
+                return "Run PCA first", no_update, no_update
+            try:
+                result = compute_gk(pca, pca_revision=pca.dataset_revision,
+                                    n_pca=int(n_pca or 1), k=int(k or 2),
+                                    m=float(m or 2.3), max_iter=int(it or 200),
+                                    seed=int(seed or 0))
+            except ValueError as err:
+                return f"Clustering: {err}", no_update, no_update
+            with state_lock:
+                if state["pca"] is not pca or state["revision"] != revision:
+                    return "Dataset changed during compute — run again", \
+                        no_update, no_update
+                state["gk"] = result
+            z = dominant_cluster_map(result.memberships, pca.mask)
+            status = (f"GK: K={result.k}, m={result.m:g}, {result.n_iter} iterations, "
+                      f"final objective {result.objective:.4g}")
+            if not result.converged:
+                status += f" — NOT converged within {result.max_iter} iterations (diagnostic)"
+            # Figures ride inside the new cards: a pattern output cannot target
+            # components that do not exist in the layout yet (first run → 500).
+            return (status, _labels_figure(z, result.k),
+                    [_membership_card(i + 1, _membership_figure(
+                        spatial_map(result.memberships[:, i], pca.mask), i + 1, "Gray"))
+                     for i in range(result.k)])
+
+        @app.callback(Output({"type": "analysis-membership-plot", "cluster": ALL}, "figure"),
+                      Input({"type": "analysis-membership-cmap", "cluster": ALL}, "value"),
+                      prevent_initial_call=True)
+        def _membership_cmap(cmaps):
+            """Colormap change: redraw the triggered card only, never refit."""
+            if not cmaps:
+                return no_update
+            gk, pca = state.get("gk"), state.get("pca")
+            out = [no_update] * len(cmaps)
+            if gk is not None and pca is not None and isinstance(ctx.triggered_id, dict):
+                i = ctx.triggered_id["cluster"] - 1
+                if 0 <= i < len(out):
+                    out[i] = _membership_figure(
+                        spatial_map(gk.memberships[:, i], pca.mask), i + 1, cmaps[i])
+            return out
 
     return app

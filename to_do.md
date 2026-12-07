@@ -79,3 +79,5 @@ the fix phase** (user constraint). F-labels refer to `audit/audit_codex.md`.
 - [x] M28 — Theme-readable controls, line-selection heading, reversed grayscale default; 65 passed, 1 skipped (GPU).
 
 - [x] M30 — OME-TIFF/FITS converter-schema support: retain legacy readers, adapt xrfraw 0.1.4 metadata/calibration/mask, and load through notebook path, upload and URL reader paths. Real FITS/OME pair and UI uploads verified; suite 102 passed, 1 skipped. v0.1.3 sdist/wheel build and uv lock check pass. Nonuniform energy axes are displayed exactly; elemental-line integration still requires linear/manual m/q.
+
+- [x] M31 — Optional spectral analysis (v0.1.4 feature, branch `feat/clustering`): `clustering` extra pinned to `xrf-fgk==0.1.0`, numpy adapter in `processing/clustering.py` (2 GiB budget, lazy engine), collapsible accordion + 6 callbacks (PCA, variance/PC figures, fuzzy GK, per-cluster colorscale), native `favicon.ico`. Base install unchanged; suite 109 passed, 1 skipped; live browser smoke PCA→GK green (K=4, m=2.3, converged). Next: `uv lock`, commit, then user-driven release TestPyPI→PyPI→GitHub Release.

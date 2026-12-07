@@ -140,6 +140,37 @@ restart the kernel and recreate `app` after a code update.
   are accepted.
 - Examples (real data, git-ignored): `data_example/`.
 
+## Spectral analysis (optional)
+
+PCA and fuzzy c-means clustering of the selected pixels, powered by
+[xrf-fgk](https://pypi.org/project/xrf-fgk/):
+
+```bash
+pip install 'xrf-visualizer[clustering]'
+```
+
+Without the extra the app is unchanged: the "Spectral analysis · PCA & fuzzy
+clustering" accordion simply does not appear.
+
+Inside the accordion:
+
+- **Run PCA** on the selected pixels × channels (standardization
+  optional). `M = min(max(N_pca, 20), N−1, D)` components are computed and
+  cached; only the first `N_pca` are used downstream. The explained-variance
+  chart shows each PC's share of the total explained variance with the
+  cumulative curve.
+- **Run GK** (Gath–Geiss fuzzy c-means) clusters the retained scores
+  (default `K = 4`, `m = 2.3`, `seed = 0`). Output: a discrete cluster-label
+  map with a legend (exactly `K` colors) and per-cluster membership maps in
+  a continuous colormap (Gray by default, several alternatives).
+- Colormaps and pages only redraw figures — never recompute. Changing
+  `K`, `m`, `seed` or `max_iter` invalidates the GK results; changing
+  dataset, ROI/channel selection, scope or standardization invalidates both.
+
+The engine backend is selected once by the `XRF_FGK_BACKEND` environment
+variable (`numpy`, default, or `sklearn`), applied to both PCA and GK, and
+reported in the status lines.
+
 ## Compute
 
 Default: **CPU-only JAX with float64 reductions**. No GPU context is created
