@@ -28,6 +28,10 @@ CONTROLS = {"gen.data": 1, "roi-store.data": [0, H, 0, W], "ch-store.data": [0, 
             "analysis-k.value": 4, "analysis-m.value": 2.3,
             "analysis-max-iter.value": 200, "analysis-seed.value": 0}
 
+# CI runs the base install: the engine-dependent tests skip cleanly there.
+needs_engine = pytest.mark.skipif(not clustering_available(),
+                                  reason="xrf-fgk extra not installed")
+
 
 @pytest.fixture(scope="module")
 def cube():
@@ -67,6 +71,7 @@ def _run_pca(app, clicks, **state):
         {"analysis-run-pca.n_clicks": clicks}, state, "analysis-run-pca.n_clicks")
 
 
+@needs_engine
 def test_e2e_pca_and_gk_flow(app):
     # S: resolved selection, PCA ready, GK idle.
     (summary, nmax, pca_disabled, gk_disabled, pca_status, gk_status, var_fig,
@@ -231,6 +236,7 @@ def test_budget_rejects_oversized_selection():
         cl.compute_gk(_pca_state(), pca_revision="r1", n_pca=3, k=4, memory_budget=1024)
 
 
+@needs_engine
 def test_gk_runs_on_fake_scores():
     # Cheap real-engine check: fit + state properties on a hand-made PCAState.
     state = cl.compute_gk(_pca_state(), pca_revision="r1", n_pca=3, k=3, seed=1)
