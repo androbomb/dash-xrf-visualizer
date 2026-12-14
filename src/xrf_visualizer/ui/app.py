@@ -49,6 +49,7 @@ from ..data import download_cube, load_cube_bytes, load_xrf_lines, validate_cube
 from ..processing import (
     calibrate,
     map_from_channels,
+    spectrum_from_mask,
     spectrum_from_points,
     spectrum_from_roi,
 )
@@ -119,7 +120,7 @@ def _roi_from_relayout(rl, H, W):
 
 
 def _roi_from_selection(selection, H, W):
-    if not selection or not selection.get("range"):
+    if not selection or not isinstance(selection, dict) or not selection.get("range"):
         return None
     ranges = selection["range"]
     if "x" not in ranges or "y" not in ranges:
@@ -132,8 +133,13 @@ def _png_chunk(kind, data):
             + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
 
 
-def _map_png_bytes(image, colorscale="Greys_r", zmin=None, zmax=None, log=False):
-    """Encode one source map value per RGBA PNG pixel, with no plot furniture."""
+def _map_png_bytes(image, colorscale="Greys_r", zmin=None, zmax=None, log=False,
+                   overlay=None):
+    """Encode one source map value per RGBA PNG pixel, with no plot furniture.
+
+    ``overlay``: (H, W) bool of pixels to paint with the accent color (the
+    lasso outline): the hand-rolled PNG encoder has no plot furniture, so it
+    is drawn directly into the pixel array, made opaque like the figure."""
     image = np.asarray(image, dtype=np.float64)
     if log:
         image = np.log1p(image)
@@ -153,7 +159,12 @@ def _map_png_bytes(image, colorscale="Greys_r", zmin=None, zmax=None, log=False)
     rgb = np.rint(np.asarray(sample_colorscale(
         colorscale, scaled.ravel().tolist(), colortype="tuple")).reshape(*image.shape, 3) * 255
     ).astype(np.uint8)
-    rgba = np.dstack((rgb, np.where(valid, 255, 0).astype(np.uint8)))
+    alpha = np.where(valid, 255, 0).astype(np.uint8)
+    if overlay is not None:
+        ov = np.asarray(overlay, dtype=bool)
+        rgb[ov] = (65, 150, 180)  # _ACCENT
+        alpha[ov] = 255
+    rgba = np.dstack((rgb, alpha))
     height, width = image.shape
     rows = b"".join(b"\x00" + rgba[row].tobytes() for row in range(height))
     header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
@@ -241,6 +252,59 @@ def _line_channel_range(line_energy, width, calibration, channels, energy=None):
     if start >= end:
         raise ValueError("Selected line and width do not overlap cube channels")
     return start, end
+
+
+def _energy_interval_channels(e_lo, e_hi, calibration, channels, energy=None):
+    """Half-open channel range [s, e) for an energy interval (keV).
+
+    Same inversion rules as _line_channel_range (F4/F5): a file energy grid
+    (searchsorted, exact for non-uniform grids, no m/q needed) or the linear
+    calibration E = m*i + q. Bounds may be entered in either order."""
+    lo, hi = sorted((float(e_lo), float(e_hi)))
+    if not all(math.isfinite(v) for v in (lo, hi)) or lo == hi:
+        raise ValueError("Calibration must be valid and bounds must differ")
+    if energy is not None:
+        grid = np.asarray(energy, dtype=np.float64)
+        eps = 4.0 * np.finfo(float).eps * max(1.0, abs(lo), abs(hi))
+        start = max(0, int(np.searchsorted(grid, lo - eps, side="left")))
+        end = min(int(channels), int(np.searchsorted(grid, hi + eps, side="right")))
+    else:
+        m, q = float(calibration["m"]), float(calibration["q"])
+        if not all(math.isfinite(v) for v in (m, q)) or m <= 0:
+            raise ValueError("Calibration must be valid and bounds must differ")
+        lo_ch, hi_ch = (lo - q) / m, (hi - q) / m
+        eps = 4.0 * np.finfo(float).eps * max(1.0, abs(lo_ch), abs(hi_ch))
+        start = max(0, int(np.ceil(lo_ch - eps)))
+        end = min(int(channels), int(np.floor(hi_ch + eps)) + 1)
+    if start >= end:
+        raise ValueError("Selected energy interval does not overlap cube channels")
+    return start, end
+
+
+def _lasso_mask(cells, H, W):
+    """Lasso cells (list of [col, row] data coordinates) -> (H, W) bool mask.
+
+    Out-of-bounds cells are dropped; pixel i is centered at data coordinate i
+    (the px.imshow convention), so int cell coordinates land on the same
+    pixels the heatmap renders."""
+    mask = np.zeros((H, W), dtype=bool)
+    for col, row in cells:
+        x, y = int(round(float(col))), int(round(float(row)))
+        if 0 <= x < W and 0 <= y < H:
+            mask[y, x] = True
+    return mask
+
+
+def _boundary_cells(mask):
+    """Cells of the region touching its outside (1-px outline of the mask).
+
+    Used for the lasso outline: on the plot as a small scatter, in the
+    downloaded PNG as accent pixels (the hand-rolled PNG encoder has no
+    furniture, so the outline is drawn into the pixel array)."""
+    pad = np.pad(mask, 1, constant_values=False)
+    up, dn = pad[:-2, 1:-1], pad[2:, 1:-1]
+    lf, rt = pad[1:-1, :-2], pad[1:-1, 2:]
+    return mask & ~(up & dn & lf & rt)
 
 
 def _fit_energy_grid(grid):
@@ -383,10 +447,14 @@ def _spectrum_svg_bytes(spectrum, calibration, item, log=False):
 
 def map_figure(cube, ch_start, ch_end, zmin=None, zmax=None,
                colorscale="Greys_r", log=False, m=None, q=None, roi=None, points=None,
-               show_energy=True, grid=None, image=None):
+               show_energy=True, grid=None, image=None,
+               lasso_cells=None, lasso_visible=False, lasso_mode=False):
     """Current map: plain float64 channel sum, display options applied.
 
     ``image``: precomputed (H, W) sum from the UI cache; None -> reduce now.
+    ``lasso_cells``/``lasso_visible``: the integrated lasso, drawn as its
+    boundary cells when visible; ``lasso_mode`` switches the drag tool from
+    box selection to lasso.
     """
     if image is None:
         image = map_from_channels(cube, ch_start, ch_end)
@@ -396,7 +464,7 @@ def map_figure(cube, ch_start, ch_end, zmin=None, zmax=None,
         zmax = np.log1p(max(0.0, float(zmax))) if zmax is not None else None
     fig = px.imshow(image, color_continuous_scale=colorscale or "Greys_r",
                     aspect="equal", labels={"x": "x (col)", "y": "y (row)", "color": "sum"})
-    fig.update_layout(dragmode="select")
+    fig.update_layout(dragmode="lasso" if lasso_mode else "select")
     if zmin is not None or zmax is not None:
         fig.update_coloraxes(cmin=float(zmin) if zmin is not None else None,
                              cmax=float(zmax) if zmax is not None else None)
@@ -421,12 +489,19 @@ def map_figure(cube, ch_start, ch_end, zmin=None, zmax=None,
                         mode="markers", marker={"size": 10, "color": "white",
                                                   "line": {"color": "black", "width": 1}},
                         name="Selected points")
+    if lasso_visible and lasso_cells:
+        outline = _boundary_cells(_lasso_mask(lasso_cells, image.shape[0], image.shape[1]))
+        oy, ox = np.nonzero(outline)
+        fig.add_scatter(x=ox.tolist(), y=oy.tolist(), mode="markers",
+                        marker={"size": 5, "color": _ACCENT,
+                                "line": {"color": "white", "width": 0.5}},
+                        name="Lasso selection", hoverinfo="skip")
     return fig
 
 
 def spectrum_figure(cube, roi=None, points=None, m=None, q=None, channel_range=None,
-                    log=False, show_energy=True, grid=None, spectrum=None):
-    """Current spectrum: plain float64 pixel sum (points win over ROI).
+                    log=False, show_energy=True, grid=None, spectrum=None, lasso=False):
+    """Current spectrum: plain float64 pixel sum (lasso, then points, win over ROI).
 
     With m != 0 the x-axis is the calibrated energy axis E = m*i + q (keV);
     with a file energy grid it is that grid (F4); with show_energy=False the
@@ -434,7 +509,11 @@ def spectrum_figure(cube, roi=None, points=None, m=None, q=None, channel_range=N
     ``spectrum``: precomputed (C,) sum from the UI cache; None -> reduce now.
     """
     H, W, C = cube.shape
-    if points:
+    if lasso:
+        # lasso area only; ``spectrum`` must be the precomputed lasso sum
+        selection = "Lasso selection"
+        spec = spectrum
+    elif points:
         selection = "Points: " + "; ".join(f"(row {y}, col {x})" for y, x in points)
         spec = (spectrum_from_points(cube, [p[0] for p in points],
                                      [p[1] for p in points])
@@ -667,7 +746,8 @@ def build_app(cube=None):
              "spec_cache": None,  # last (C,) sum, keyed (revision, selection)
              "pca": None,   # committed PCAState (xrf-fgk extra) or None
              "gk": None,    # committed ClusteringState or None
-             "clustering_sig": None}  # selection signature the results belong to
+             "clustering_sig": None,  # selection signature the results belong to
+             "lasso_cells": None}  # integrated lasso cells [col, row], or None
     state_lock = threading.Lock()  # guards revision bump, result commit, cache slots
 
     def _cached_map_image(c, revision, s, e):
@@ -683,9 +763,14 @@ def build_app(cube=None):
             state["map_cache"] = (key, image)
         return image
 
-    def _cached_spectrum(c, revision, roi, pts):
+    def _cached_spectrum(c, revision, roi, pts, lasso_cells=None):
         """Last (C,) sum for (revision, selection): same rule as _cached_map_image."""
-        if pts:
+        if lasso_cells:
+            key = (revision, "lasso", tuple(tuple(p) for p in lasso_cells))
+            get = lambda: spectrum_from_mask(c, _lasso_mask(lasso_cells,
+                                                            c.shape[0], c.shape[1]),
+                                              state.get("mask"))
+        elif pts:
             key = (revision, "pts", tuple(tuple(p) for p in pts))
             get = lambda: spectrum_from_points(c, [p[0] for p in pts],
                                                [p[1] for p in pts], state.get("mask"))
@@ -781,6 +866,26 @@ def build_app(cube=None):
                     dbc.Col([dbc.Label("ch end", html_for="ch-e"), dbc.Input(id="ch-e", type="number", value=C)], width=4),
                     dbc.Col(dbc.Button("Apply interval", id="apply-ch", n_clicks=0, outline=True, color="info"), width=4),
                 ]),
+                html.B("Energy interval → map (keV)"),
+                dbc.Row(className="g-2 align-items-end mb-2", children=[
+                    dbc.Col([dbc.Label("E begin", html_for="e-s"), dbc.Input(id="e-s", type="number", step="any")], width=4),
+                    dbc.Col([dbc.Label("E end", html_for="e-e"), dbc.Input(id="e-e", type="number", step="any")], width=4),
+                    dbc.Col(dbc.Button("Apply energy interval", id="apply-energy", n_clicks=0,
+                                       outline=True, color="info", disabled=True), width=4),
+                ]),
+                html.Div(id="energy-msg", className="text-info small"),
+                html.B("Lasso selection"),
+                dbc.Row(className="g-2 align-items-center mb-2", children=[
+                    dbc.Col(dbc.Button("Lasso", id="lasso-toggle", n_clicks=0, size="sm",
+                                       outline=True, color="info"), width=3),
+                    dbc.Col(dbc.Button("Integrate lasso", id="lasso-apply", n_clicks=0, size="sm",
+                                       outline=True, color="info"), width=4),
+                    dbc.Col(dbc.Button("Show/hide lasso", id="lasso-toggle-visible", n_clicks=0,
+                                       size="sm", outline=True, color="secondary"), width=4),
+                    dbc.Col(dbc.Button("Reset lasso", id="lasso-reset", n_clicks=0, size="sm",
+                                       outline=True, color="danger"), width=3),
+                ]),
+                html.Div(id="lasso-msg", className="text-info small"),
                 dbc.Button("Download current map", id="download-map", n_clicks=0,
                            outline=True, color="info", className="w-100"),
             ]),
@@ -895,14 +1000,22 @@ def build_app(cube=None):
         dcc.Download(id="elemental-download-data"),
         dcc.Store(id="map-reset-store", data=0),
         dcc.Store(id="map-bind-store", data=0),
+        dcc.Store(id="lasso-cells-store", data=None),
+        dcc.Store(id="lasso-mode", data=False),
+        dcc.Store(id="lasso-active", data=False),
+        dcc.Store(id="lasso-visible", data=False),
+        dcc.Store(id="lasso-sig", data=0),
     ])
 
     @app.callback(Output("map", "figure"),
                   Input("ch-store", "data"), Input("roi-store", "data"),
                   Input("points-store", "data"), Input("colorscale", "value"), Input("log", "value"),
                   Input("scale-store", "data"), Input("cal-store", "data"),
-                  Input("xmode-store", "data"), Input("gen", "data"))
-    def _map_figure(ch, roi, points, cscale, log, scale, calibration, xmode, _gen):
+                  Input("xmode-store", "data"), Input("gen", "data"),
+                  Input("lasso-active", "data"), Input("lasso-visible", "data"),
+                  Input("lasso-mode", "data"), Input("lasso-sig", "data"))
+    def _map_figure(ch, roi, points, cscale, log, scale, calibration, xmode, _gen,
+                    lasso_active, lasso_visible, lasso_mode, _lasso_sig):
         c, rev = state["cube"], state["revision"]
         if c is None:
             return _empty_figure("No cube loaded — upload a file or paste a link above")
@@ -917,10 +1030,15 @@ def build_app(cube=None):
         scale = scale or {}
         m, q = (calibration or {}).get("m"), (calibration or {}).get("q")
         grid = state["energy"] if m is None else None
+        with state_lock:
+            lasso_cells = state["lasso_cells"] if lasso_active else None
         return map_figure(c, s, e, scale.get("zmin"), scale.get("zmax"),
                           cscale, bool(log), m, q, roi, points,
                           show_energy=_x_on(xmode, m, grid), grid=grid,
-                          image=_cached_map_image(c, rev, s, e))
+                          image=_cached_map_image(c, rev, s, e),
+                          lasso_cells=lasso_cells,
+                          lasso_visible=bool(lasso_visible),
+                          lasso_mode=bool(lasso_mode))
 
     app.clientside_callback(
         """function(figure) {
@@ -965,8 +1083,9 @@ def build_app(cube=None):
     @app.callback(Output("map-download", "data"), Input("download-map", "n_clicks"),
                   State("ch-store", "data"), State("roi-store", "data"),
                   State("colorscale", "value"), State("log", "value"),
-                  State("scale-store", "data"), prevent_initial_call=True)
-    def _download_map(_n, channels, roi, colorscale, log, scale):
+                  State("scale-store", "data"), State("lasso-visible", "data"),
+                  prevent_initial_call=True)
+    def _download_map(_n, channels, roi, colorscale, log, scale, lasso_visible):
         c, rev = state["cube"], state["revision"]
         if c is None:
             return no_update
@@ -982,20 +1101,34 @@ def build_app(cube=None):
             zmin = float(full.min())
         if zmax is None:
             zmax = float(full.max())
+        full_h, full_w = image.shape
         if roi:
             y0, y1, x0, x1 = _clamp_roi(*image.shape, *roi)
             image = image[y0:y1, x0:x1]
+        else:
+            y0, y1, x0, x1 = 0, full_h, 0, full_w
         if image.size == 0:
             return no_update
-        png = _map_png_bytes(image, colorscale or "Greys_r", zmin, zmax, bool(log))
+        # lasso outline in the export when the lasso is active AND visible
+        with state_lock:
+            lasso_cells = state["lasso_cells"]
+        overlay = None
+        if lasso_cells and lasso_visible:
+            region = _boundary_cells(_lasso_mask(lasso_cells, full_h, full_w))[y0:y1, x0:x1]
+            overlay = region if region.any() else None
+        png = _map_png_bytes(image, colorscale or "Greys_r", zmin, zmax, bool(log),
+                             overlay=overlay)
         return dcc.send_bytes(png, "xrf_map.png")
 
     @app.callback(Output("spectrum", "figure"),
                   Input("roi-store", "data"), Input("points-store", "data"),
                   Input("ch-store", "data"), Input("log", "value"),
                   Input("cal-store", "data"), Input("xmode-store", "data"),
-                  Input("gen", "data"))
-    def _spec_figure(roi, pts, channels, log, calibration, xmode, _gen):
+                  Input("gen", "data"), Input("lasso-active", "data"),
+                  Input("lasso-visible", "data"),
+                  Input("lasso-sig", "data"))
+    def _spec_figure(roi, pts, channels, log, calibration, xmode, _gen,
+                     lasso_active, lasso_visible, _lasso_sig):
         c, rev = state["cube"], state["revision"]
         if c is None:
             return _empty_figure("No cube loaded")
@@ -1006,6 +1139,18 @@ def build_app(cube=None):
         # F3: an empty ROI stays empty (zero spectrum); no full-frame fallback.
         m, q = (calibration or {}).get("m"), (calibration or {}).get("q")
         grid = state["energy"] if m is None else None
+        with state_lock:
+            # the active lasso owns the spectrum while visible; hidden, the
+            # panel goes back to the previous selection (points / ROI)
+            lasso_cells = (state["lasso_cells"]
+                           if (lasso_active and lasso_visible) else None)
+        if lasso_cells:
+            # the active lasso owns the spectrum (beats points and ROI)
+            return spectrum_figure(c, roi=roi, m=m, q=q,
+                                   channel_range=channels, log=bool(log),
+                                   show_energy=_x_on(xmode, m, grid), grid=grid,
+                                   lasso=True,
+                                   spectrum=_cached_spectrum(c, rev, roi, None, lasso_cells))
         return spectrum_figure(c, roi=roi, points=pts,
                                m=m, q=q,
                                channel_range=channels, log=bool(log),
@@ -1068,6 +1213,140 @@ def build_app(cube=None):
             if r is not None:
                 return r
         return cur
+
+    # --- Energy interval (keV) -> map channels ------------------------------
+    @app.callback([Output("ch-store", "data", allow_duplicate=True),
+                   Output("ch-s", "value", allow_duplicate=True),
+                   Output("ch-e", "value", allow_duplicate=True),
+                   Output("energy-msg", "children")],
+                  Input("apply-energy", "n_clicks"),
+                  State("e-s", "value"), State("e-e", "value"),
+                  State("cal-store", "data"),
+                  prevent_initial_call=True)
+    def _apply_energy_interval(_n, e_lo, e_hi, calibration):
+        c = state["cube"]
+        if c is None:
+            return no_update, no_update, no_update, "Load a cube first"
+        if e_lo is None or e_hi is None:
+            return no_update, no_update, no_update, "Enter both energy bounds (keV)"
+        # manual m/q wins over the file axis; a non-uniform file axis is
+        # inverted by lookup (no m/q needed)
+        grid = state["energy"]
+        use_grid = grid is not None
+        if calibration and not _cal_matches_grid(calibration, grid):
+            use_grid = False
+        try:
+            if use_grid:
+                s, e = _energy_interval_channels(e_lo, e_hi, None, c.shape[2], energy=grid)
+            elif calibration:
+                s, e = _energy_interval_channels(e_lo, e_hi, calibration, c.shape[2])
+            else:
+                return no_update, no_update, no_update, "Apply calibration first"
+        except (KeyError, TypeError, ValueError) as err:
+            return no_update, no_update, no_update, str(err)
+        return ([s, e], s, e,
+                f"Integrating {min(float(e_lo), float(e_hi)):g}–{max(float(e_lo), float(e_hi)):g} "
+                f"keV → channels {s}–{e}")
+
+    @app.callback(Output("apply-energy", "disabled"),
+                  Input("cal-store", "data"), Input("gen", "data"))
+    def _energy_interval_enabled(calibration, _gen):
+        # enabled with a manual calibration OR an imported file energy axis
+        with state_lock:
+            has_axis = state["energy"] is not None
+        return not (calibration or has_axis)
+
+    # --- Lasso selection ------------------------------------------------------
+    @app.callback([Output("lasso-mode", "data"), Output("lasso-msg", "children")],
+                  Input("lasso-toggle", "n_clicks"), State("lasso-mode", "data"),
+                  prevent_initial_call=True)
+    def _lasso_mode(_n, mode):
+        if state["cube"] is None:
+            return no_update, "Load a cube first"
+        on = not mode
+        return (on,
+                ("Lasso mode on — draw a region on the map, then Integrate lasso"
+                 if on else "Box selection restored"))
+
+    @app.callback(Output("lasso-cells-store", "data"),
+                  Input("map", "selectedData"), State("lasso-mode", "data"),
+                  prevent_initial_call=True)
+    def _capture_lasso_cells(selected, mode):
+        # dash 4.5 has no plotly_dragdata: the lasso's own selected cells
+        # (data coordinates [col, row]) ARE the drawn region. Plotly emits
+        # selectedData as a {"points": [...], "range": ...} dict (plotly
+        # fires plotly_deselect on a later click, which we ignore so the
+        # drawn lasso persists); a flat point list is accepted too.
+        if not mode or not selected:
+            return no_update
+        points = selected.get("points") if isinstance(selected, dict) else selected
+        if not isinstance(points, list) or not points:
+            return no_update
+        c = state["cube"]
+        if c is None:
+            return no_update
+        H, W, _ = c.shape
+        cells = []
+        for point in points:
+            if not isinstance(point, dict) or "x" not in point or "y" not in point:
+                continue
+            x, y = int(round(float(point["x"]))), int(round(float(point["y"])))
+            if 0 <= x < W and 0 <= y < H:
+                cells.append([x, y])
+        return cells or no_update
+
+    @app.callback([Output("lasso-active", "data"), Output("lasso-visible", "data"),
+                   Output("lasso-sig", "data"),
+                   Output("lasso-msg", "children", allow_duplicate=True)],
+                  Input("lasso-apply", "n_clicks"), State("lasso-cells-store", "data"),
+                  State("lasso-sig", "data"), prevent_initial_call=True)
+    def _lasso_integrate(_n, cells, sig):
+        c = state["cube"]
+        if c is None:
+            return no_update, no_update, no_update, "Load a cube first"
+        if not cells:
+            return no_update, no_update, no_update, "Draw a lasso region on the map first"
+        H, W, _ = c.shape
+        cells = [[x, y] for x, y in cells if 0 <= x < W and 0 <= y < H]
+        if not cells:
+            return no_update, no_update, no_update, "Lasso region out of map bounds"
+        with state_lock:
+            state["lasso_cells"] = cells
+        return True, True, int(sig or 0) + 1, f"Lasso integrated — {len(cells)} pixels"
+
+    @app.callback([Output("lasso-visible", "data", allow_duplicate=True),
+                   Output("lasso-msg", "children", allow_duplicate=True)],
+                  Input("lasso-toggle-visible", "n_clicks"),
+                  State("lasso-visible", "data"), prevent_initial_call=True)
+    def _lasso_toggle_visible(_n, visible):
+        on = not visible
+        return (on,
+                "Lasso outline shown" if on
+                else "Lasso outline hidden — the lasso selection stays active")
+
+    @app.callback([Output("lasso-active", "data", allow_duplicate=True),
+                   Output("lasso-visible", "data", allow_duplicate=True),
+                   Output("lasso-mode", "data", allow_duplicate=True),
+                   Output("lasso-cells-store", "data", allow_duplicate=True),
+                   Output("lasso-msg", "children", allow_duplicate=True)],
+                  Input("lasso-reset", "n_clicks"), prevent_initial_call=True)
+    def _lasso_reset(_n):
+        with state_lock:
+            state["lasso_cells"] = None
+        return False, False, False, None, "Lasso selection reset"
+
+    @app.callback([Output("lasso-toggle", "disabled"),
+                   Output("lasso-apply", "disabled"),
+                   Output("lasso-toggle-visible", "disabled"),
+                   Output("lasso-reset", "disabled")],
+                  Input("gen", "data"), Input("lasso-cells-store", "data"),
+                  Input("lasso-active", "data"), Input("lasso-mode", "data"))
+    def _lasso_buttons(_gen, cells, lasso_active, lasso_mode):
+        has_cube = state["cube"] is not None
+        return (not has_cube,
+                not (has_cube and cells),
+                not lasso_active,
+                not (lasso_active or lasso_mode or cells))
 
     def _elemental_rows_view(rows):
         return [dbc.Row(className="g-2 align-items-end mb-2", children=[
@@ -1476,7 +1755,8 @@ def build_app(cube=None):
                 0, h, 0, w, 0, c,
                 [], [], None, None, "", cal_msg,
                 format(file_m, ".17g") if file_m is not None else None,
-                format(file_q, ".17g") if file_q is not None else None)
+                format(file_q, ".17g") if file_q is not None else None,
+                None, False, False, False, "")
 
     @app.callback([Output("load-msg", "children"), Output("cube-name", "children"),
                    Output("gen", "data"),
@@ -1499,7 +1779,12 @@ def build_app(cube=None):
                    Output("cal-point-msg", "children", allow_duplicate=True),
                    Output("cal-msg", "children", allow_duplicate=True),
                    Output("m", "value", allow_duplicate=True),
-                   Output("q", "value", allow_duplicate=True)],
+                   Output("q", "value", allow_duplicate=True),
+                   Output("lasso-cells-store", "data", allow_duplicate=True),
+                   Output("lasso-active", "data", allow_duplicate=True),
+                   Output("lasso-visible", "data", allow_duplicate=True),
+                   Output("lasso-mode", "data", allow_duplicate=True),
+                   Output("lasso-msg", "children", allow_duplicate=True)],
                   Input("upload", "contents"), State("upload", "filename"),
                   Input("load-url", "n_clicks"), State("url", "value"),
                   Input("change-file", "n_clicks"),
@@ -1522,24 +1807,25 @@ def build_app(cube=None):
                 state["revision"] += 1
                 state["result"] = None
                 state["pca"], state["gk"] = None, None
+                state["lasso_cells"] = None
             return _commit_load(None, "", gen)
         if ctx.triggered_id == "load-url":
             if not (url and url.strip()):
-                return ("Enter a URL first",) + (no_update,) * 25
+                return ("Enter a URL first",) + (no_update,) * 30
             try:
                 cube = download_cube(url.strip())
             except Exception as e:
-                return (f"Download failed: {e}",) + (no_update,) * 25
+                return (f"Download failed: {e}",) + (no_update,) * 30
             arr, name = cube.array, cube.path.name
         elif contents:
             try:
                 _, b64 = contents.split(",", 1)
                 cube = load_cube_bytes(base64.b64decode(b64), filename or "")
             except Exception as e:
-                return (f"Upload failed: {e}",) + (no_update,) * 25
+                return (f"Upload failed: {e}",) + (no_update,) * 30
             arr, name = cube.array, Path(filename or "cube").name
         else:
-            return (no_update,) * 26
+            return (no_update,) * 31
         with state_lock:
             state["cube"], state["name"] = arr, name
             state["energy"] = cube.energy
@@ -1547,6 +1833,7 @@ def build_app(cube=None):
             state["revision"] += 1
             state["result"] = None
             state["pca"], state["gk"] = None, None
+            state["lasso_cells"] = None
         return _commit_load(arr, name, gen, cube)
 
     # --- Spectral analysis: PCA + fuzzy GK (xrf-fgk extra) -------------------

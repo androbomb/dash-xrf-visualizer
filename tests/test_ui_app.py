@@ -18,10 +18,13 @@ from plotly.colors import sample_colorscale
 
 from xrf_visualizer.ui.app import (
     _add_elemental_line,
+    _boundary_cells,
     _ch_from_relayout,
     _clamp_roi,
     _calibration_from_points,
     _parse_calibration_point,
+    _energy_interval_channels,
+    _lasso_mask,
     _line_channel_range,
     _map_png_bytes,
     _parse_points,
@@ -728,9 +731,11 @@ def test_build_app_empty():
         assert expected in ids
     # figures render the empty state without a cube (raw figure, dash 4.5 single-Output)
     f = _cb(app, "map.figure")([0, 0], [0, 0, 0, 0], [], "Viridis", [],
-                                {"zmin": None, "zmax": None}, None, None, 0)
+                                {"zmin": None, "zmax": None}, None, None, 0,
+                                False, False, False, 0)
     assert not f.data
-    f = _cb(app, "spectrum.figure")([0, 0, 0, 0], [], [0, 0], [], None, None, 0)
+    f = _cb(app, "spectrum.figure")([0, 0, 0, 0], [], [0, 0], [], None, None, 0,
+                                    False, False, 0)
     assert not f.data
 
 
@@ -1030,9 +1035,286 @@ def test_load_shows_file_calibration_in_m_q_fields():
                          "upload.contents")
     assert "Loaded cube.npz — 2 x 3 x 4" in out[0]
     assert out[5] == pytest.approx({"m": 1.0, "q": 0.5})
-    assert float(out[-2]) == pytest.approx(1.0, abs=1e-9)
-    assert float(out[-1]) == pytest.approx(0.5, abs=1e-9)
+    assert float(out[-7]) == pytest.approx(1.0, abs=1e-9)
+    assert float(out[-6]) == pytest.approx(0.5, abs=1e-9)
     assert "energy axis active" in out[23]
+
+
+# ------------------------------------------------------- lasso + energy (v0.1.5)
+
+def _key(app, *markers):
+    """Unique callback_map key containing all markers (substring match)."""
+    matches = [k for k in app.callback_map if all(m in k for m in markers)]
+    assert len(matches) == 1, matches
+    return matches[0]
+
+
+def _key_first(app, first):
+    """Unique callback_map key starting with the given first output segment."""
+    matches = [k for k in app.callback_map if k.startswith(".." + first)]
+    assert len(matches) == 1, matches
+    return matches[0]
+
+
+def _png_pixels(png):
+    """Decode the 8-bit RGBA PNGs _map_png_bytes emits."""
+    width, height, depth, color_type = struct.unpack(">IIBB", png[16:26])
+    assert (depth, color_type) == (8, 6)
+    pos, compressed = 8, b""
+    while pos < len(png):
+        size = struct.unpack(">I", png[pos:pos + 4])[0]
+        if png[pos + 4:pos + 8] == b"IDAT":
+            compressed += png[pos + 8:pos + 8 + size]
+        pos += 12 + size
+    raw = zlib.decompress(compressed)
+    stride = 1 + width * 4
+    assert len(raw) == height * stride
+    assert all(raw[row * stride] == 0 for row in range(height))  # filter 0
+    return np.frombuffer(raw, dtype=np.uint8).reshape(height, stride)[:, 1:] \
+        .reshape(height, width, 4).copy()
+
+
+def test_energy_interval_channels_linear():
+    m, q = 0.0746, 0.5
+    s, e = _energy_interval_channels(1.0, 2.0, {"m": m, "q": q}, 512)
+    assert (s, e) == (7, 21)  # E=0.0746*i+0.5: [6.70, 20.11] -> [7, 21)
+    # bounds may be entered in either order
+    assert _energy_interval_channels(2.0, 1.0, {"m": m, "q": q}, 512) == (7, 21)
+    with pytest.raises(ValueError, match="overlap"):
+        _energy_interval_channels(0.2, 0.4, {"m": m, "q": q}, 512)
+
+
+def test_energy_interval_channels_errors():
+    cal = {"m": 0.0746, "q": 0.5}
+    with pytest.raises(ValueError, match="differ"):
+        _energy_interval_channels(1.0, 1.0, cal, 512)
+    with pytest.raises(ValueError, match="valid"):
+        _energy_interval_channels(1.0, 2.0, {"m": -1, "q": 0.0}, 512)
+    with pytest.raises(ValueError, match="differ"):
+        _energy_interval_channels(float("nan"), 2.0, cal, 512)
+    with pytest.raises((KeyError, TypeError)):
+        _energy_interval_channels(1.0, 2.0, None, 512)
+
+
+def test_energy_interval_channels_nonuniform_grid():
+    grid = np.array([0.0, 0.5, 1.5, 3.0, 5.0, 8.0])
+    # non-uniform file axis works by lookup, no m/q needed
+    assert _energy_interval_channels(1.5, 3.0, None, len(grid), energy=grid) == (2, 4)
+    with pytest.raises(ValueError, match="overlap"):
+        _energy_interval_channels(9.0, 10.0, None, len(grid), energy=grid)
+
+
+def test_lasso_mask_and_boundary():
+    mask = _lasso_mask([[1, 1], [2, 1], [1, 2], [2, 2], [99, 1]], 3, 3)
+    expected = np.zeros((3, 3), dtype=bool)
+    expected[1, 1] = expected[1, 2] = expected[2, 1] = expected[2, 2] = True
+    np.testing.assert_array_equal(mask, expected)
+    assert _boundary_cells(mask).sum() == 4
+    assert _boundary_cells(np.ones((4, 4), dtype=bool)).sum() == 12
+    assert _boundary_cells(np.zeros((2, 2), dtype=bool)).sum() == 0
+
+
+def test_map_figure_lasso_outline_and_dragmode(cube):
+    cells = [[10, 5], [11, 5], [10, 6], [11, 6]]
+    fig = map_figure(cube, 0, C, lasso_cells=cells, lasso_visible=True,
+                     lasso_mode=True)
+    assert fig.layout.dragmode == "lasso"
+    outline = fig.data[-1]
+    assert outline.name == "Lasso selection"
+    assert sorted(zip(outline["x"], outline["y"])) == sorted(
+        {(10, 5), (11, 5), (10, 6), (11, 6)})
+    fig = map_figure(cube, 0, C, lasso_cells=cells, lasso_visible=False,
+                     lasso_mode=False)
+    assert fig.layout.dragmode == "select"
+    assert all(t.name != "Lasso selection" for t in fig.data)
+    fig = map_figure(cube, 0, C)  # no cells -> no outline, default dragmode
+    assert fig.layout.dragmode == "select"
+    assert all(t.name != "Lasso selection" for t in fig.data)
+
+
+def test_spectrum_figure_lasso_title(cube):
+    spec = cube[5, 10] + cube[5, 11] + cube[6, 10] + cube[6, 11]
+    fig = spectrum_figure(cube, spectrum=spec, lasso=True)
+    assert fig.layout.title["text"] == "Lasso selection"
+    np.testing.assert_array_equal(_plotly_array(fig.data[0]["y"]),
+                                  spec.astype(np.float64))
+    fig = spectrum_figure(cube, points=[[5, 10]])
+    assert fig.layout.title["text"].startswith("Points:")
+
+
+def test_map_png_bytes_lasso_overlay():
+    image = np.array([[0.0, 1.0], [2.0, 3.0]])
+    overlay = np.zeros((2, 2), dtype=bool)
+    overlay[0, 1] = overlay[1, 0] = True
+    plain = _png_pixels(_map_png_bytes(image))
+    dotted = _png_pixels(_map_png_bytes(image, overlay=overlay))
+    assert dotted.shape == (2, 2, 4)
+    accent = np.array([65, 150, 180, 255], dtype=np.uint8)  # _ACCENT
+    assert np.array_equal(dotted[0, 1], accent)
+    assert np.array_equal(dotted[1, 0], accent)
+    # unselected pixels are untouched
+    assert np.array_equal(dotted[0, 0], plain[0, 0])
+    assert np.array_equal(dotted[1, 1], plain[1, 1])
+
+
+def test_lasso_and_energy_flow_over_http(cube):
+    app = build_app(cube)
+    cells = [[10, 5], [11, 5], [10, 6], [11, 6]]
+
+    # initial buttons: enabled (cube loaded); apply disabled (no cells yet)
+    dis = _http_callback(app, _key(app, "lasso-toggle.disabled"),
+                         {"gen.data": 1, "lasso-cells-store.data": None,
+                          "lasso-active.data": False, "lasso-mode.data": False},
+                         {}, "gen.data")
+    assert dis == (False, True, True, True)
+
+    # 1. turn lasso mode on (drag tool -> lasso)
+    out = _http_callback(app, _key_first(app, "lasso-mode.data"),
+                         {"lasso-toggle.n_clicks": 1},
+                         {"lasso-mode.data": False}, "lasso-toggle.n_clicks")
+    assert out[0] is True
+
+    # 2. the drawn cells (data coords [col, row]); out-of-bounds dropped.
+    #    Real dash 4.5 / plotly sends selectedData as a
+    #    {"points": [...], "range": ...} dict (plotly_selected event).
+    drawn_points = [{"x": 10, "y": 5}, {"x": 11, "y": 5}, {"x": 10, "y": 6},
+                    {"x": 11, "y": 6}, {"x": 999, "y": 5}]
+    drawn = {"points": drawn_points,
+             "range": {"x": [9, 12], "y": [4, 7]}}
+    got = _http_callback(app, "lasso-cells-store.data",
+                         {"map.selectedData": drawn},
+                         {"lasso-mode.data": True}, "map.selectedData")
+    assert got == cells
+
+    # 3. integrate
+    out = _http_callback(app, _key(app, "lasso-sig.data..."),
+                         {"lasso-apply.n_clicks": 1},
+                         {"lasso-cells-store.data": got, "lasso-sig.data": 0},
+                         "lasso-apply.n_clicks")
+    assert out[:3] == (True, True, 1)
+    assert "4 pixels" in out[3]
+
+    # 4. the spectrum now shows the lasso area only, titled "Lasso selection"
+    # (integrate sets both lasso-active and lasso-visible)
+    spec = _http_callback(app, "spectrum.figure",
+                          {"lasso-active.data": True, "lasso-visible.data": True,
+                           "lasso-sig.data": 1, "gen.data": 1},
+                          {}, "lasso-active.data")
+    assert spec["layout"]["title"]["text"] == "Lasso selection"
+    a64 = cube.astype(np.float64)  # the reduction runs in float64
+    expected = a64[5, 10] + a64[5, 11] + a64[6, 10] + a64[6, 11]
+    np.testing.assert_array_equal(_plotly_array(spec["data"][0]["y"]),
+                                  expected.astype(np.float64))
+
+    map_inputs = {"ch-store.data": [0, C], "roi-store.data": [0, H, 0, W],
+                  "points-store.data": [], "colorscale.value": "Viridis",
+                  "log.value": [], "scale-store.data": {},
+                  "cal-store.data": None, "xmode-store.data": False,
+                  "gen.data": 1, "lasso-active.data": True,
+                  "lasso-visible.data": True, "lasso-mode.data": True,
+                  "lasso-sig.data": 1}
+
+    # 5. map shows the outline and uses the lasso drag tool
+    m = _http_callback(app, "map.figure", map_inputs, {}, "lasso-active.data")
+    assert m["layout"]["dragmode"] == "lasso"
+    assert m["data"][-1]["name"] == "Lasso selection"
+
+    # 6. show/hide: the outline hides, the spectrum goes back to the box,
+    # the lasso selection itself stays active
+    out = _http_callback(app, _key_first(app, "lasso-visible.data@"),
+                         {"lasso-toggle-visible.n_clicks": 1},
+                         {"lasso-visible.data": True},
+                         "lasso-toggle-visible.n_clicks")
+    assert out[0] is False
+    m = _http_callback(app, "map.figure",
+                       {**map_inputs, "lasso-visible.data": False},
+                       {}, "lasso-active.data")
+    assert m["layout"]["dragmode"] == "lasso"
+    assert all(t["name"] != "Lasso selection" for t in m["data"])
+    spec = _http_callback(app, "spectrum.figure",
+                          {"lasso-active.data": True,
+                           "lasso-visible.data": False,
+                           "lasso-sig.data": 1, "gen.data": 1},
+                          {}, "lasso-visible.data")
+    assert spec["layout"]["title"]["text"].startswith("Box:")
+    # showing it again brings the lasso spectrum back
+    _http_callback(app, _key_first(app, "lasso-visible.data@"),
+                   {"lasso-toggle-visible.n_clicks": 1},
+                   {"lasso-visible.data": False},
+                   "lasso-toggle-visible.n_clicks")
+    spec = _http_callback(app, "spectrum.figure",
+                          {"lasso-active.data": True,
+                           "lasso-visible.data": True,
+                           "lasso-sig.data": 1, "gen.data": 1},
+                          {}, "lasso-visible.data")
+    assert spec["layout"]["title"]["text"] == "Lasso selection"
+
+    # 7. download with the lasso active AND visible -> outline in the PNG
+    data = _http_callback(app, "map-download.data", {"download-map.n_clicks": 1},
+                          {"ch-store.data": [0, C], "roi-store.data": [0, H, 0, W],
+                           "colorscale.value": "Viridis", "log.value": [],
+                           "scale-store.data": {}, "lasso-visible.data": True},
+                          "download-map.n_clicks")
+    dotted = _png_pixels(base64.b64decode(data["content"]))
+    assert dotted.shape == (H, W, 4)
+    accent = np.array([65, 150, 180, 255], dtype=np.uint8)
+    np.testing.assert_array_equal(dotted[5, 10], accent)
+    np.testing.assert_array_equal(dotted[5, 11], accent)
+    np.testing.assert_array_equal(dotted[6, 10], accent)
+    np.testing.assert_array_equal(dotted[6, 11], accent)
+    # ... and not when the lasso is hidden
+    data = _http_callback(app, "map-download.data", {"download-map.n_clicks": 1},
+                          {"ch-store.data": [0, C], "roi-store.data": [0, H, 0, W],
+                           "colorscale.value": "Viridis", "log.value": [],
+                           "scale-store.data": {}, "lasso-visible.data": False},
+                          "download-map.n_clicks")
+    hidden = _png_pixels(base64.b64decode(data["content"]))
+    assert not np.any(np.all(hidden == accent, axis=-1))
+
+    # 8. reset: clears the selection, the spectrum goes back to the box
+    out = _http_callback(app, _key_first(app, "lasso-active.data@"),
+                         {"lasso-reset.n_clicks": 1}, {}, "lasso-reset.n_clicks")
+    assert out == (False, False, False, None, "Lasso selection reset")
+    spec = _http_callback(app, "spectrum.figure",
+                          {"lasso-active.data": False, "lasso-sig.data": 1,
+                           "gen.data": 1},
+                          {}, "lasso-active.data")
+    assert spec["layout"]["title"]["text"].startswith("Box:")
+
+    # --- energy interval -----------------------------------------------
+    app2 = build_app(cube)
+    # gated: no calibration, no file energy axis -> disabled
+    assert _http_callback(app2, "apply-energy.disabled",
+                          {"cal-store.data": None, "gen.data": 1}, {},
+                          "gen.data") is True
+    # ... with a calibration -> enabled
+    assert _http_callback(app2, "apply-energy.disabled",
+                          {"cal-store.data": {"m": 0.0746, "q": 0.5},
+                           "gen.data": 1},
+                          {}, "gen.data") is False
+    # missing bounds
+    out = _http_callback(app2, _key(app2, "energy-msg.children"),
+                         {"apply-energy.n_clicks": 1},
+                         {"cal-store.data": {"m": 0.0746, "q": 0.5}},
+                         "apply-energy.n_clicks")
+    assert out == (None, None, None,
+                   "Enter both energy bounds (keV)")
+    # apply: ch-store + the two number fields are set
+    out = _http_callback(app2, _key(app2, "energy-msg.children"),
+                         {"apply-energy.n_clicks": 1},
+                         {"e-s.value": 1.0, "e-e.value": 2.0,
+                          "cal-store.data": {"m": 0.0746, "q": 0.5}},
+                         "apply-energy.n_clicks")
+    assert out[0] == [7, 21] and out[1] == 7 and out[2] == 21
+    assert "keV" in out[3] and "7" in out[3] and "21" in out[3]
+    # no axis at all
+    app3 = build_app(cube)
+    out = _http_callback(app3, _key(app3, "energy-msg.children"),
+                         {"apply-energy.n_clicks": 1},
+                         {"e-s.value": 1.0, "e-e.value": 2.0,
+                          "cal-store.data": None},
+                         "apply-energy.n_clicks")
+    assert out == (None, None, None, "Apply calibration first")
 
 
 if __name__ == "__main__":

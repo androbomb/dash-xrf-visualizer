@@ -67,6 +67,24 @@ def spectrum_from_points(cube, rows, cols, mask=None):
     return np.asarray(jnp.sum(a, axis=0, dtype=_F64))
 
 
+def spectrum_from_mask(cube, mask, acq_mask=None):
+    """Plain float64 sum of the pixels where ``mask`` (H, W) bool is True.
+
+    Used by the lasso selection: any (irregular) region of pixels -> (C,)
+    spectrum. ``acq_mask`` (as in roi/points) excludes invalid pixels.
+    """
+    c = cube.shape[-1]
+    m = np.asarray(mask, dtype=bool)
+    if m.shape != cube.shape[:2]:
+        raise ValueError(f"mask shape {m.shape} != (H, W) {tuple(cube.shape[:2])}")
+    if acq_mask is not None:
+        m = m & np.asarray(acq_mask, dtype=bool)
+    if not m.any():
+        return np.zeros(c, dtype=np.float64)
+    a = _on_device(cube)[m, :]
+    return np.asarray(jnp.sum(a, axis=0, dtype=_F64))
+
+
 def calibrate(n_channels, m, q):
     """Manual calibration axis E[i] = m*i + q (keV), float64, i in [0, n_channels)."""
     if m == 0:
