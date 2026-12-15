@@ -139,10 +139,15 @@ def compute_pca(cube, *, mask, channels, n_pca, dataset_revision,
     # One selected N,D matrix, rather than first copying every original channel.
     rows = np.flatnonzero(mask.ravel(order="C"))
     X = cube.reshape(-1, cube.shape[-1])[np.ix_(rows, channels)]
-    if not np.isfinite(X).all() or (X < 0).any() or np.any(np.all(X == 0, axis=1)):
+    n_bad = int(np.count_nonzero(~np.isfinite(X)))
+    n_neg = int(np.count_nonzero(X < 0))
+    n_zero = int(np.count_nonzero(~X.any(axis=1)))
+    if n_bad or n_neg or n_zero:
         raise ValueError(
-            "Selected spectra must be finite, nonnegative and not all-zero. "
-            "Adjust the analysis mask explicitly.")
+            "Selected spectra must be finite, nonnegative and not all-zero "
+            f"(non-finite: {n_bad}, negative: {n_neg}, all-zero spectra: {n_zero}) — "
+            "shrink the ROI/interval or fix the data (background subtraction or "
+            "empty pixels can produce these).")
     model = _engine().fit_pca(X, n_components=m, standardize=standardize, backend=backend)
     return PCAState(model, mask.copy(), channels.copy(),
                     dataset_revision, bool(standardize), backend)

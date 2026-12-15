@@ -207,6 +207,14 @@ def test_adapter_rejects_bad_selection():
         cl.compute_pca(zero, mask=MASK, channels=np.array([0]), n_pca=2, dataset_revision="r1")
 
 
+def test_bad_selection_error_reports_counts():
+    arr = np.full((2, 2, 2), 3.0)
+    arr[0, 0, 0] = -1.0
+    with pytest.raises(ValueError, match="negative: 1"):
+        cl.compute_pca(arr, mask=np.ones((2, 2), bool), channels=np.array([0, 1]),
+                       n_pca=1, dataset_revision="r1")
+
+
 def _pca_state(n=20, m=3, nan=False):
     scores = np.arange(n * m, dtype=np.float64).reshape(n, m)
     if nan:
