@@ -195,10 +195,15 @@ def test_adapter_rejects_bad_selection():
     with pytest.raises(ValueError, match="nonnegative"):
         cl.compute_pca(_cube(0, 0, 0, -1.0), mask=MASK, channels=np.array([0]),
                        n_pca=1, dataset_revision="r1")
-    zero = np.ones((4, 5, 6))
+    zero = np.arange(4 * 5 * 6, dtype=np.float64).reshape(4, 5, 6)
     zero[0] = 0
+    # Sparse data: all-zero rows are excluded from the fit and reported.
+    state = cl.compute_pca(zero, mask=MASK.copy(), channels=np.array([0, 1, 2]), n_pca=1,
+                           dataset_revision="r1")
+    assert state.n_excluded == 5 and int(state.mask.sum()) == 15
     with pytest.raises(ValueError, match="all-zero"):
-        cl.compute_pca(zero, mask=MASK, channels=np.array([0]), n_pca=1, dataset_revision="r1")
+        cl.compute_pca(np.zeros((4, 5, 6)), mask=MASK, channels=np.array([0]),
+                       n_pca=1, dataset_revision="r1")
     with pytest.raises(ValueError, match="at least two"):
         cl.compute_pca(zero, mask=np.zeros((4, 5), bool), channels=np.array([0]),
                        n_pca=1, dataset_revision="r1")

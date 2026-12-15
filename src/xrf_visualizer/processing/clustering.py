@@ -52,6 +52,7 @@ class PCAState:
     dataset_revision: str  # immutable provenance stamp for display
     standardize: bool
     backend: str
+    n_excluded: int = 0    # all-zero spectra excluded from the fit (sparse data)
 
     @property
     def scores(self):
@@ -141,16 +142,30 @@ def compute_pca(cube, *, mask, channels, n_pca, dataset_revision,
     X = cube.reshape(-1, cube.shape[-1])[np.ix_(rows, channels)]
     n_bad = int(np.count_nonzero(~np.isfinite(X)))
     n_neg = int(np.count_nonzero(X < 0))
-    n_zero = int(np.count_nonzero(~X.any(axis=1)))
-    if n_bad or n_neg or n_zero:
+    if n_bad or n_neg:
         raise ValueError(
-            "Selected spectra must be finite, nonnegative and not all-zero "
-            f"(non-finite: {n_bad}, negative: {n_neg}, all-zero spectra: {n_zero}) — "
-            "shrink the ROI/interval or fix the data (background subtraction or "
-            "empty pixels can produce these).")
+            "Selected spectra must be finite and nonnegative "
+            f"(non-finite: {n_bad}, negative: {n_neg}) — fix the data "
+            "(background subtraction or empty pixels can produce these).")
+    # Sparse XRF: a pixel with zero counts in the selected interval carries no
+    # information for it — exclude it (and report) instead of aborting the run.
+    keep = X.any(axis=1)
+    n_excluded = int((~keep).sum())
+    if n_excluded:
+        mask = mask.copy()
+        mask.ravel(order="C")[rows[~keep]] = False
+        X = X[keep]
+    n = int(mask.sum())
+    rank_bound = min(n - 1, len(channels))
+    if n < 2 or n_pca > rank_bound:
+        raise ValueError(
+            f"only {n} nonzero spectra remain after excluding {n_excluded} all-zero "
+            f"ones — require at least two and n_pca <= {rank_bound} "
+            "(shrink the ROI/interval)")
+    m = min(m, rank_bound)
     model = _engine().fit_pca(X, n_components=m, standardize=standardize, backend=backend)
     return PCAState(model, mask.copy(), channels.copy(),
-                    dataset_revision, bool(standardize), backend)
+                    dataset_revision, bool(standardize), backend, n_excluded)
 
 
 def compute_gk(pca, *, pca_revision, n_pca, k, m=2.3, max_iter=200,

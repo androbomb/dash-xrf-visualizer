@@ -1907,7 +1907,9 @@ def build_app(cube=None):
                 pc_fig, pc_index = _empty_figure("Run PCA first"), 0
             else:
                 pca_status = (f"PCA: {pca.n_computed} computed, {n_pca_i} retained "
-                              f"({pca.backend}, standardize={pca.standardize})")
+                              f"({pca.backend}, standardize={pca.standardize})"
+                              + (f", {pca.n_excluded} all-zero excluded"
+                                 if pca.n_excluded else ""))
                 variance_fig = _variance_figure(pca.explained_variance_ratio, n_pca_i)
                 pc_fig, pc_index = no_update, no_update  # PC callback redraws
             if gk is None:
@@ -1968,8 +1970,10 @@ def build_app(cube=None):
                 state["gk"] = None
             retained = max(1, min(int(n_pca or 1), result.n_computed))
             return (f"PCA: {result.n_computed} components computed, {retained} retained — "
-                    f"{int(mask.sum()):,} pixels × {len(channels)} channels "
-                    f"({result.backend}, standardize={result.standardize})",
+                    f"{int(result.mask.sum()):,} pixels × {len(channels)} channels "
+                    f"({result.backend}, standardize={result.standardize})"
+                    + (f", {result.n_excluded} all-zero excluded"
+                       if result.n_excluded else ""),
                     _variance_figure(result.explained_variance_ratio, retained), 0,
                     False)
 
