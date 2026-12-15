@@ -937,7 +937,7 @@ def build_app(cube=None):
                     dbc.Col(html.Div(id="cal-point-msg", className="text-info small"), width=12),
                 ]),
                 dbc.Row(className="g-2 align-items-end mt-1", children=[
-                    dbc.Col([html.B("Pick line"), dbc.Label("Select Line"), dcc.Dropdown(
+                    dbc.Col([dbc.Label("Select Line"), dcc.Dropdown(
                         id="line-select", options=[
                             {"label": f"{line['element']} ({line['value']:g} keV)", "value": line["value"]}
                             for line in _XRF_LINES], placeholder="Search XRF line…",
