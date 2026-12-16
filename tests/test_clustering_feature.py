@@ -28,7 +28,7 @@ CONTROLS = {"gen.data": 1, "roi-store.data": [0, H, 0, W], "ch-store.data": [0, 
             "analysis-k.value": 4, "analysis-m.value": 2.3,
             "analysis-max-iter.value": 200, "analysis-seed.value": 0}
 
-# CI runs the base install: the engine-dependent tests skip cleanly there.
+# Engine-dependent tests skip cleanly when the xrf-fgk extra is absent.
 needs_engine = pytest.mark.skipif(not clustering_available(),
                                   reason="xrf-fgk extra not installed")
 

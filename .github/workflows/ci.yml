@@ -21,7 +21,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv python install ${{ matrix.python-version }}
-      - run: uv sync --locked --python ${{ matrix.python-version }}
+      - run: uv sync --locked --python ${{ matrix.python-version }} --extra clustering
       - run: uv run --locked --python ${{ matrix.python-version }} pytest -q
       - run: uv build
       - name: Validate built distributions
