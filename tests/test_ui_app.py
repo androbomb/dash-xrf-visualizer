@@ -96,6 +96,14 @@ def test_build_app(cube):
     assert 'addEventListener("dblclick"' in clientside
     assert 'set_props("map-reset-store"' in clientside
     assert 'getElementById("q").value' in clientside
+    # The elemental-maps exporter sits in its own collapsed accordion, and its
+    # plots carry an explicit height (auto-sized Plotly graphs overflowed the
+    # notebook-iframe layout on their first re-render).
+    acc = _component(app.layout, "elemental-accordion")
+    assert acc.start_collapsed is True
+    for graph_id in ("elemental-map", "elemental-spectrum"):
+        assert _component(app.layout, graph_id).style["height"] == 450
+    assert _component(app.layout, "analysis-labels").style["height"] == 420
 
 
 def test_dark_theme_control_labels_and_reversed_gray_default(cube):

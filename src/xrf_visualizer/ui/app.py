@@ -729,7 +729,8 @@ def _clustering_panel():
             html.P("Cluster IDs are categorical. Membership values are not "
                    "calibrated probabilities.", className="small"),
             dcc.Graph(id="analysis-labels",
-                      figure={"data": [], "layout": {"title": "Run clustering to view the dominant-cluster map"}}),
+                       figure={"data": [], "layout": {"title": "Run clustering to view the dominant-cluster map"}},
+                       style={"height": 420}),
             html.Div(id="analysis-membership-gallery"),
         ], title="Spectral analysis · PCA & fuzzy clustering", item_id="spectral-analysis"),
     ], id="analysis-accordion", start_collapsed=True)
@@ -960,36 +961,45 @@ def build_app(cube=None):
             ]),
         ]),
         html.Hr(),
-        html.H4("Elemental maps (full field)", style={"color": _ACCENT}),
-        dbc.Row(className="g-2 align-items-end mb-2", children=[
-            dbc.Col([dbc.Label("Add XRF line"), dcc.Dropdown(
-                id="elemental-add-line", options=[
-                    {"label": f"{line['element']} ({line['value']:g} keV)", "value": i}
-                    for i, line in enumerate(_XRF_LINES)],
-                placeholder="Search XRF line…", searchable=True, clearable=True)], width=5),
-            dbc.Col(dbc.Button("Add line", id="elemental-add", n_clicks=0,
-                               outline=True, color="info", disabled=True), width=2),
-            dbc.Col(dcc.Checklist(id="elemental-shared-scale", options=[
-                {"label": "Same scale for all", "value": "shared"}],
-                value=["shared"], labelStyle={"color": "var(--bs-body-color)"}), width=3),
-            dbc.Col(dbc.Button("Compute", id="elemental-compute", n_clicks=0,
-                               outline=True, color="info", disabled=True), width=2),
-        ]),
-        html.Div(id="elemental-rows"),
-        html.Div(id="elemental-msg", className="text-info small"),
-        dbc.Row(className="g-2 align-items-center", children=[
-            dbc.Col(dbc.Button("Previous", id="elemental-prev", n_clicks=0,
-                               outline=True, color="secondary"), width="auto"),
-            dbc.Col(html.Span(id="elemental-position"), width="auto"),
-            dbc.Col(dbc.Button("Next", id="elemental-next", n_clicks=0,
-                               outline=True, color="secondary"), width="auto"),
-            dbc.Col(dbc.Button("Download all PNGs (ZIP)", id="elemental-download",
-                               n_clicks=0, outline=True, color="info"), width="auto"),
-        ]),
-        dbc.Row(className="g-2", children=[
-            dbc.Col(dcc.Graph(id="elemental-map", responsive=True), md=6),
-            dbc.Col(dcc.Graph(id="elemental-spectrum", responsive=True), md=6),
-        ]),
+        # F7: the elemental-maps exporter lives in its own accordion (like
+        # the analysis one), collapsed by default. The two plots get an
+        # explicit height: their auto-sized re-render on calibration
+        # overflowed the notebook-iframe layout and covered the accordion.
+        dbc.Accordion([
+            dbc.AccordionItem([
+                dbc.Row(className="g-2 align-items-end mb-2", children=[
+                    dbc.Col([dbc.Label("Add XRF line"), dcc.Dropdown(
+                        id="elemental-add-line", options=[
+                            {"label": f"{line['element']} ({line['value']:g} keV)", "value": i}
+                            for i, line in enumerate(_XRF_LINES)],
+                        placeholder="Search XRF line…", searchable=True, clearable=True)], width=5),
+                    dbc.Col(dbc.Button("Add line", id="elemental-add", n_clicks=0,
+                                       outline=True, color="info", disabled=True), width=2),
+                    dbc.Col(dcc.Checklist(id="elemental-shared-scale", options=[
+                        {"label": "Same scale for all", "value": "shared"}],
+                        value=["shared"], labelStyle={"color": "var(--bs-body-color)"}), width=3),
+                    dbc.Col(dbc.Button("Compute", id="elemental-compute", n_clicks=0,
+                                       outline=True, color="info", disabled=True), width=2),
+                ]),
+                html.Div(id="elemental-rows"),
+                html.Div(id="elemental-msg", className="text-info small"),
+                dbc.Row(className="g-2 align-items-center", children=[
+                    dbc.Col(dbc.Button("Previous", id="elemental-prev", n_clicks=0,
+                                       outline=True, color="secondary"), width="auto"),
+                    dbc.Col(html.Span(id="elemental-position"), width="auto"),
+                    dbc.Col(dbc.Button("Next", id="elemental-next", n_clicks=0,
+                                       outline=True, color="secondary"), width="auto"),
+                    dbc.Col(dbc.Button("Download all PNGs (ZIP)", id="elemental-download",
+                                       n_clicks=0, outline=True, color="info"), width="auto"),
+                ]),
+                dbc.Row(className="g-2", children=[
+                    dbc.Col(dcc.Graph(id="elemental-map", responsive=True,
+                                      style={"height": 450}), md=6),
+                    dbc.Col(dcc.Graph(id="elemental-spectrum", responsive=True,
+                                      style={"height": 450}), md=6),
+                ]),
+            ], title="Elemental maps (full field)", item_id="elemental-maps"),
+        ], id="elemental-accordion", start_collapsed=True),
         html.Div(id="msg", style={"color": "orange"}),
         *clustering_children,
         dcc.Store(id="roi-store", data=[0, H, 0, W]),
