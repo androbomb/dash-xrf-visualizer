@@ -24,6 +24,10 @@ restricted to public addresses: loopback/internal targets are refused
 (SSRF guard), and for a shared instance bind the port to 127.0.0.1 or a
 trusted interface only.
 
+The app keeps its state in one in-process dict: **one session/browser per
+instance** — if a second browser loads a different cube, it replaces the
+first one's data. For several users, run separate instances.
+
 Then open http://localhost:8765. Tests are not installed in the image
 (`uv sync --frozen --no-dev`); add the `dev` group inside the container if
 needed.

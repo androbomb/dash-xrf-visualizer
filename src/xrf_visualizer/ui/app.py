@@ -768,6 +768,8 @@ def build_app(cube=None):
              "pca": None,   # committed PCAState (xrf-fgk extra) or None
              "gk": None,    # committed ClusteringState or None
              "clustering_sig": None,  # selection signature the results belong to
+             "controls_rev": 0,   # bumped by _analysis_controls on every fire
+             "gk_running": False, # a GK job is in flight (serializes runs)
              "lasso_cells": None}  # integrated lasso cells [col, row], or None
     state_lock = threading.Lock()  # guards revision bump, result commit, cache slots
 
@@ -1340,11 +1342,12 @@ def build_app(cube=None):
         points = selected.get("points") if isinstance(selected, dict) else selected
         if points is None or not isinstance(points, list):
             return no_update
-        # An explicit empty selection (points == []) is a real signal: it
-        # clears the candidate region instead of silently keeping the
-        # previous one (audit must-fix #7).
+        # An explicitly empty selection (points == []) — or one whose cells
+        # all fall outside the canvas — is a real signal: clear the
+        # candidate region. no_update stays reserved for the absence of a
+        # selection event (audit must-fix #7 / round-2 #3).
         if not points:
-            return no_update
+            return []
         c = state["cube"]
         if c is None:
             return no_update
@@ -1356,7 +1359,7 @@ def build_app(cube=None):
             x, y = int(round(float(point["x"]))), int(round(float(point["y"])))
             if 0 <= x < W and 0 <= y < H:
                 cells.append([x, y])
-        return cells or no_update
+        return cells
 
     @app.callback([Output("lasso-active", "data"), Output("lasso-visible", "data"),
                    Output("lasso-sig", "data"),
@@ -1889,6 +1892,7 @@ def build_app(cube=None):
                 state["revision"] += 1
                 state["result"] = None
                 state["pca"], state["gk"] = None, None
+                state["clustering_sig"] = None
                 state["lasso_cells"] = None
                 state["cal_source"] = None
             return _commit_load(None, "", gen)
@@ -1916,6 +1920,7 @@ def build_app(cube=None):
             state["revision"] += 1
             state["result"] = None
             state["pca"], state["gk"] = None, None
+            state["clustering_sig"] = None
             state["lasso_cells"] = None
             state["cal_source"] = "file" if cube.energy is not None else None
         return _commit_load(arr, name, gen, cube)
@@ -1949,6 +1954,7 @@ def build_app(cube=None):
             results; parameter-only changes mark GK stale (spec table)."""
             with state_lock:
                 c, acq = state["cube"], state["mask"]
+                state["controls_rev"] = int(state["controls_rev"]) + 1
             try:
                 mask, channels = _analysis_selection(c, acq, roi, ch,
                                                      scope_spatial, scope_spectral)
@@ -2031,6 +2037,7 @@ def build_app(cube=None):
             with state_lock:
                 c, revision, acq, name = (state["cube"], state["revision"],
                                           state["mask"], state["name"])
+                rev_c = state["controls_rev"]  # parameter revision at job start
             if c is None:
                 return "Load a cube first", no_update, no_update, True, \
                     no_update, no_update, no_update
@@ -2053,12 +2060,18 @@ def build_app(cube=None):
             # a previous selection must not be committed.
             sig = _analysis_sig(_gen, roi, ch, scope_spatial, scope_spectral, std)
             with state_lock:
-                if state["revision"] != revision or state["clustering_sig"] != sig:
+                # prev_sig None = first commit for this dataset (S has not
+                # fired yet, e.g. notebook/deploy start) — accept it.
+                prev_sig = state["clustering_sig"]
+                if state["revision"] != revision \
+                        or (prev_sig is not None and prev_sig != sig) \
+                        or state["controls_rev"] != rev_c:
                     return ("Selection changed during compute — run PCA again",
                             no_update, no_update, True,
                             no_update, no_update, no_update)
                 state["pca"] = result
                 state["gk"] = None
+                state["clustering_sig"] = sig
             retained = max(1, min(int(n_pca or 1), result.n_computed))
             return (f"PCA: {result.n_computed} components computed, {retained} retained — "
                     f"{int(result.mask.sum()):,} pixels × {len(channels)} channels "
@@ -2114,6 +2127,7 @@ def build_app(cube=None):
                       State("ch-store", "data"),
                       State("analysis-spatial-scope", "value"),
                       State("analysis-spectral-scope", "value"),
+                      State("analysis-standardize", "value"),
                       prevent_initial_call=True)
         def _run_gk(_n, n_pca, k, m, it, seed, _gen, roi, ch, scope_spatial,
                     scope_spectral, std):
@@ -2121,34 +2135,50 @@ def build_app(cube=None):
                 pca, revision = state["pca"], state["revision"]
             if pca is None:
                 return "Run PCA first", no_update, no_update
-            try:
-                result = compute_gk(pca, pca_revision=pca.dataset_revision,
-                                    n_pca=int(n_pca or 1), k=int(k or 2),
-                                    m=float(m or 2.3), max_iter=int(it or 200),
-                                    seed=int(seed or 0))
-            except ValueError as err:
-                return f"Clustering: {err}", no_update, no_update
-            # Audit must-fix #5: the PCA it clusters was committed for a
-            # specific selection; if the selection moved on, the in-flight GK
-            # belongs to the old selection — never publish it.
-            sig = _analysis_sig(_gen, roi, ch, scope_spatial, scope_spectral, std)
             with state_lock:
-                if state["pca"] is not pca or state["revision"] != revision \
-                        or state["clustering_sig"] != sig:
-                    return "Selection changed during compute — run again", \
-                        no_update, no_update
-                state["gk"] = result
-            z = dominant_cluster_map(result.memberships, pca.mask)
-            status = (f"GK: K={result.k}, m={result.m:g}, {result.n_iter} iterations, "
-                      f"final objective {result.objective:.4g}")
-            if not result.converged:
-                status += f" — NOT converged within {result.max_iter} iterations (diagnostic)"
-            # Figures ride inside the new cards: a pattern output cannot target
-            # components that do not exist in the layout yet (first run → 500).
-            return (status, _labels_figure(z, result.k),
-                    [_membership_card(i + 1, _membership_figure(
-                        spatial_map(result.memberships[:, i], pca.mask), i + 1, "Gray"))
-                     for i in range(result.k)])
+                if state["gk_running"]:
+                    return ("Clustering already running — wait for the "
+                            "current job to finish"), no_update, no_update
+                state["gk_running"] = True
+                rev_c = state["controls_rev"]
+            try:
+                try:
+                    result = compute_gk(pca, pca_revision=pca.dataset_revision,
+                                        n_pca=int(n_pca or 1), k=int(k or 2),
+                                        m=float(m or 2.3), max_iter=int(it or 200),
+                                        seed=int(seed or 0))
+                except ValueError as err:
+                    return f"Clustering: {err}", no_update, no_update
+                # Audit must-fix #5 + round-2 #2: the PCA it clusters, the
+                # selection and the control parameters must all be the ones
+                # the job started from. A parameter change mid-compute makes
+                # S re-fire (advancing controls_rev), so the late result is
+                # discarded without touching a newer job's state.
+                sig = _analysis_sig(_gen, roi, ch, scope_spatial, scope_spectral, std)
+                with state_lock:
+                    prev_sig = state["clustering_sig"]
+                    if state["pca"] is not pca or state["revision"] != revision \
+                            or (prev_sig is not None and prev_sig != sig) \
+                            or state["controls_rev"] != rev_c:
+                        return ("Selection or parameters changed during "
+                                "compute — run again"), no_update, no_update
+                    state["gk"] = result
+                z = dominant_cluster_map(result.memberships, pca.mask)
+                status = (f"GK: K={result.k}, m={result.m:g}, {result.n_iter} iterations, "
+                          f"final objective {result.objective:.4g}")
+                if not result.converged:
+                    status += (f" — NOT converged within {result.max_iter} "
+                               "iterations (diagnostic)")
+                # Figures ride inside the new cards: a pattern output cannot
+                # target components that do not exist in the layout yet
+                # (first run → 500).
+                return (status, _labels_figure(z, result.k),
+                        [_membership_card(i + 1, _membership_figure(
+                            spatial_map(result.memberships[:, i], pca.mask), i + 1, "Gray"))
+                         for i in range(result.k)])
+            finally:
+                with state_lock:
+                    state["gk_running"] = False
 
         @app.callback(Output({"type": "analysis-membership-plot", "cluster": ALL}, "figure"),
                       Input({"type": "analysis-membership-cmap", "cluster": ALL}, "value"),

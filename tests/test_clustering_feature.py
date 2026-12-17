@@ -205,6 +205,66 @@ def test_inflight_compute_rejected_after_selection_change(app):
     assert out[4] is None and out[5] is None and out[6] is None
 
 
+@needs_engine
+def test_gk_callback_registered_inputs(app):
+    # Audit must-fix #1 (round 2): serve the GK callback the way Dash does
+    # (HTTP): the registered State list must feed every one of _run_gk's
+    # parameters — a raw call passes `std` by hand and would hide a missing
+    # registration (TypeError 500 in the browser).
+    _s(app)  # back to the full selection (clears whatever precedes)
+    (status, *_rest) = _run_pca(
+        app, 1, **{"analysis-n-pca.value": 5, "analysis-standardize.value": ["yes"],
+                   "gen.data": 1, "roi-store.data": [0, H, 0, W], "ch-store.data": [0, C],
+                   "analysis-spatial-scope.value": "full",
+                   "analysis-spectral-scope.value": "full"})
+    assert status.startswith("PCA: 20 components computed, 5 retained")
+    out = _http_callback(app, _key(app, "analysis-gk-status",
+                                   **{"analysis-input-summary": 1,
+                                      "analysis-pca-status": 1}),
+                         {"analysis-run-gk.n_clicks": 1}, dict(CONTROLS),
+                         "analysis-run-gk.n_clicks")
+    status, _labels, cards = out
+    assert status.startswith("GK: K=4, m=2.3")
+    assert len(cards) == 4
+
+
+@needs_engine
+def test_gk_late_params_rejected(app, monkeypatch):
+    # Audit must-fix #2 (round 2): changing K while a GK job runs makes S
+    # re-fire (advancing controls_rev); the late K=2 result must be rejected
+    # instead of published, and a rerun with the current controls commits.
+    _s(app, **{"analysis-spatial-scope.value": "roi",
+               "roi-store.data": [10, 20, 10, 20]})
+    (status, *_rest) = _run_pca(
+        app, 1, **{"analysis-n-pca.value": 3, "analysis-standardize.value": ["yes"],
+                   "gen.data": 1, "roi-store.data": [10, 20, 10, 20],
+                   "ch-store.data": [0, C],
+                   "analysis-spatial-scope.value": "roi",
+                   "analysis-spectral-scope.value": "full"})
+    assert status.startswith("PCA: 20 components computed, 3 retained")
+    gk = _fn(app, _key(app, "analysis-gk-status",
+                       **{"analysis-input-summary": 1, "analysis-pca-status": 1}))
+    real_compute = app_mod.compute_gk
+
+    def racing_compute(*args, **kwargs):
+        # user changes only K (the selection stays as it is in the browser)
+        _s(app, **{"analysis-k.value": 5,
+                   "analysis-spatial-scope.value": "roi",
+                   "roi-store.data": [10, 20, 10, 20]})
+        return real_compute(*args, **kwargs)
+
+    monkeypatch.setattr(app_mod, "compute_gk", racing_compute)
+    (status, _labels, _cards) = gk(1, 3, 3, 2.3, 200, 0, 1, [10, 20, 10, 20],
+                                   [0, C], "roi", "full", ["yes"])
+    assert status == "Selection or parameters changed during compute — run again"
+    # The stale result was never committed: rerunning with the current
+    # controls (K=5) commits cleanly.
+    monkeypatch.setattr(app_mod, "compute_gk", real_compute)
+    (status, _labels, _cards) = gk(2, 3, 5, 2.3, 200, 0, 1, [10, 20, 10, 20],
+                                   [0, C], "roi", "full", ["yes"])
+    assert status.startswith("GK: K=5")
+
+
 def test_missing_extra_mounts_nothing(cube, monkeypatch):
     monkeypatch.setattr(app_mod, "clustering_available", lambda: False)
     bare = build_app(cube)

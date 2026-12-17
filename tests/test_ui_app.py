@@ -1218,6 +1218,26 @@ def test_lasso_and_energy_flow_over_http(cube):
                          {"lasso-mode.data": True}, "map.selectedData")
     assert got == cells
 
+    # 2c. an explicitly empty selection (or one with no in-canvas cells)
+    #     clears the candidate region: store becomes [] and Integrate goes
+    #     back to disabled (audit must-fix #3, round 2).
+    empty = {"points": [], "range": {"x": [9, 12], "y": [4, 7]}}
+    got_empty = _http_callback(app, "lasso-cells-store.data",
+                               {"map.selectedData": empty},
+                               {"lasso-mode.data": True}, "map.selectedData")
+    assert got_empty == []
+    out_of_bounds = {"points": [{"x": 999, "y": 999}],
+                     "range": {"x": [998, 1000], "y": [998, 1000]}}
+    got_oob = _http_callback(app, "lasso-cells-store.data",
+                             {"map.selectedData": out_of_bounds},
+                             {"lasso-mode.data": True}, "map.selectedData")
+    assert got_oob == []
+    dis = _http_callback(app, _key(app, "lasso-toggle.disabled"),
+                         {"gen.data": 1, "lasso-cells-store.data": got_oob,
+                          "lasso-active.data": False, "lasso-mode.data": True},
+                         {}, "lasso-cells-store.data")
+    assert dis[1] is True  # lasso-apply disabled again
+
     # 2b. closing the lasso must not touch the ROI at all: the callback
     #     answers no_update (no "roi-store" in the response), so Dash does
     #     not re-render the map figure — a re-render would wipe the drawn
