@@ -1161,10 +1161,11 @@ def build_app(cube=None):
                   Input("map", "relayoutData"), Input("map", "selectedData"),
                   Input("map-reset-store", "data"), Input("apply-roi", "n_clicks"),
                   State("roi-store", "data"),
+                  State("lasso-mode", "data"),
                   State("roi-y0", "value"), State("roi-y1", "value"),
                   State("roi-x0", "value"), State("roi-x1", "value"),
                   prevent_initial_call=True)
-    def _set_roi(rl, selected, _map_reset, n, cur, y0, y1, x0, x1):
+    def _set_roi(rl, selected, _map_reset, n, cur, lasso_mode, y0, y1, x0, x1):
         c = state["cube"]
         if c is None:
             return cur
@@ -1179,6 +1180,13 @@ def build_app(cube=None):
                 if r is not None:
                     return r
             if "map.selectedData" in ctx.triggered_prop_ids:
+                if lasso_mode:
+                    # the lasso payload carries a bounding "range" too; while
+                    # the lasso tool is active it belongs to the lasso
+                    # capture, not the ROI. no_update (not cur!) so Dash does
+                    # not mark roi-store changed and re-render the map
+                    # figure — that re-render wipes the drawn lasso polygon
+                    return no_update
                 r = _roi_from_selection(selected, H, W)
                 if r is not None:
                     return r

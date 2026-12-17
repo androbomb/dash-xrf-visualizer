@@ -179,7 +179,8 @@ def test_rectangular_graph_selection_updates_roi_and_aspect(cube):
          "map.selectedData": {"range": {"x": [10.2, 20.8], "y": [4.1, 9.7]}},
          "map-reset-store.data": 0,
          "apply-roi.n_clicks": 0},
-        {"roi-store.data": [0, H, 0, W], "roi-y0.value": 0, "roi-y1.value": H,
+        {"roi-store.data": [0, H, 0, W], "lasso-mode.data": False,
+         "roi-y0.value": 0, "roi-y1.value": H,
          "roi-x0.value": 0, "roi-x1.value": W}, "map.selectedData")
     assert roi == [4, 10, 10, 21]
     frame = _http_callback(app, "map-frame.style", {"roi-store.data": roi}, {},
@@ -189,14 +190,16 @@ def test_rectangular_graph_selection_updates_roi_and_aspect(cube):
         {"map.relayoutData": {"xaxis.autorange": True, "yaxis.autorange": True},
          "map.selectedData": {"range": {"x": [10.2, 20.8], "y": [4.1, 9.7]}},
          "apply-roi.n_clicks": 0},
-        {"roi-store.data": roi, "roi-y0.value": 4, "roi-y1.value": 10,
+        {"roi-store.data": roi, "lasso-mode.data": False,
+         "roi-y0.value": 4, "roi-y1.value": 10,
          "roi-x0.value": 10, "roi-x1.value": 21}, "map.relayoutData")
     assert reset == [0, H, 0, W]
 
     reset = _http_callback(app, "roi-store.data",
         {"map.relayoutData": None, "map.selectedData": None,
          "map-reset-store.data": 1, "apply-roi.n_clicks": 0},
-        {"roi-store.data": roi, "roi-y0.value": 4, "roi-y1.value": 10,
+        {"roi-store.data": roi, "lasso-mode.data": False,
+         "roi-y0.value": 4, "roi-y1.value": 10,
          "roi-x0.value": 10, "roi-x1.value": 21}, "map-reset-store.data")
     assert reset == [0, H, 0, W]
 
@@ -279,7 +282,8 @@ def test_http_selection_apply_and_figure_refresh(cube):
         {"map.relayoutData": {"xaxis.range[0]": 2, "xaxis.range[1]": 5,
                               "yaxis.range[0]": 1, "yaxis.range[1]": 3},
          "apply-roi.n_clicks": 0},
-        {"roi-store.data": [0, H, 0, W], "roi-y0.value": 10, "roi-y1.value": 20,
+        {"roi-store.data": [0, H, 0, W], "lasso-mode.data": False,
+         "roi-y0.value": 10, "roi-y1.value": 20,
          "roi-x0.value": 30, "roi-x1.value": 40}, "map.relayoutData")
     assert roi == [1, 3, 2, 5]
     spectrum = _http_callback(app, "spectrum.figure",
@@ -310,7 +314,8 @@ def test_http_selection_apply_and_figure_refresh(cube):
         {"map.relayoutData": {"xaxis.range[0]": 60, "xaxis.range[1]": 80,
                               "yaxis.range[0]": 0, "yaxis.range[1]": 140},
          "apply-roi.n_clicks": 1},
-        {"roi-store.data": [1, 3, 2, 5], "roi-y0.value": 7, "roi-y1.value": 9,
+        {"roi-store.data": [1, 3, 2, 5], "lasso-mode.data": False,
+         "roi-y0.value": 7, "roi-y1.value": 9,
          "roi-x0.value": 11, "roi-x1.value": 13},
         ["map.relayoutData", "apply-roi.n_clicks"])
     assert roi == [7, 9, 11, 13]
@@ -361,7 +366,8 @@ def test_apply_roi_zoom_on_unequal_image_axes():
         {"map.relayoutData": {"xaxis.range[0]": 60, "xaxis.range[1]": 80,
                               "yaxis.range[0]": 0, "yaxis.range[1]": 140},
          "apply-roi.n_clicks": 1},
-        {"roi-store.data": [0, h, 0, w], "roi-y0.value": 70, "roi-y1.value": 90,
+        {"roi-store.data": [0, h, 0, w], "lasso-mode.data": False,
+         "roi-y0.value": 70, "roi-y1.value": 90,
          "roi-x0.value": 60, "roi-x1.value": 80},
         ["map.relayoutData", "apply-roi.n_clicks"])
     assert roi == [70, 90, 60, 80]
@@ -873,7 +879,8 @@ def test_on_load_replaces_stale_selections(cube):
         {"map.relayoutData": {"xaxis.range[0]": 10.2, "xaxis.range[1]": 20.8,
                               "yaxis.range[0]": 4.1, "yaxis.range[1]": 9.7},
          "apply-roi.n_clicks": 0},
-        {"roi-store.data": [0, H, 0, W], "roi-y0.value": 0, "roi-y1.value": H,
+        {"roi-store.data": [0, H, 0, W], "lasso-mode.data": False,
+         "roi-y0.value": 0, "roi-y1.value": H,
          "roi-x0.value": 0, "roi-x1.value": W}, "map.relayoutData")
 
     small = np.zeros((8, 16, 100), dtype=np.float32)
@@ -1186,6 +1193,31 @@ def test_lasso_and_energy_flow_over_http(cube):
                          {"map.selectedData": drawn},
                          {"lasso-mode.data": True}, "map.selectedData")
     assert got == cells
+
+    # 2b. closing the lasso must not touch the ROI at all: the callback
+    #     answers no_update (no "roi-store" in the response), so Dash does
+    #     not re-render the map figure — a re-render would wipe the drawn
+    #     lasso polygon
+    body = {
+        "output": "roi-store.data",
+        "outputs": {"id": "roi-store", "property": "data"},
+        "inputs": [
+            {"id": "map", "property": "relayoutData", "value": None},
+            {"id": "map", "property": "selectedData", "value": drawn},
+            {"id": "map-reset-store", "property": "data", "value": None},
+            {"id": "apply-roi", "property": "n_clicks", "value": 0}],
+        "state": [
+            {"id": "roi-store", "property": "data", "value": [0, H, 0, W]},
+            {"id": "lasso-mode", "property": "data", "value": True},
+            {"id": "roi-y0", "property": "value", "value": 0},
+            {"id": "roi-y1", "property": "value", "value": H},
+            {"id": "roi-x0", "property": "value", "value": 0},
+            {"id": "roi-x1", "property": "value", "value": W}],
+        "changedPropIds": ["map.selectedData"],
+    }
+    resp = app.server.test_client().post("/_dash-update-component", json=body)
+    assert resp.status_code == 200
+    assert "roi-store" not in resp.json["response"]
 
     # 3. integrate
     out = _http_callback(app, _key(app, "lasso-sig.data..."),
