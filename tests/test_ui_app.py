@@ -1131,9 +1131,13 @@ def test_map_figure_lasso_outline_and_dragmode(cube):
     assert outline.name == "Lasso selection"
     assert sorted(zip(outline["x"], outline["y"])) == sorted(
         {(10, 5), (11, 5), (10, 6), (11, 6)})
+    # lasso mode adds the invisible all-pixels selection helper trace
+    sel = [t for t in fig.data if t.name == "__lasso_sel"]
+    assert len(sel) == 1 and len(sel[0]["x"]) == H * W
     fig = map_figure(cube, 0, C, lasso_cells=cells, lasso_visible=False,
                      lasso_mode=False)
     assert fig.layout.dragmode == "select"
+    assert not [t for t in fig.data if t.name == "__lasso_sel"]
     assert all(t.name != "Lasso selection" for t in fig.data)
     fig = map_figure(cube, 0, C)  # no cells -> no outline, default dragmode
     assert fig.layout.dragmode == "select"

@@ -489,6 +489,14 @@ def map_figure(cube, ch_start, ch_end, zmin=None, zmax=None,
                         mode="markers", marker={"size": 10, "color": "white",
                                                   "line": {"color": "black", "width": 1}},
                         name="Selected points")
+    if lasso_mode:
+        # plotly's lasso over a bare heatmap selects nothing (empty points,
+        # no range): an invisible scatter over all pixel centers gives the
+        # lasso something to select
+        rows, cols = np.indices(image.shape[:2])
+        fig.add_scatter(x=cols.ravel().tolist(), y=rows.ravel().tolist(),
+                        mode="markers", marker={"size": 2, "opacity": 0},
+                        hoverinfo="skip", showlegend=False, name="__lasso_sel")
     if lasso_visible and lasso_cells:
         outline = _boundary_cells(_lasso_mask(lasso_cells, image.shape[0], image.shape[1]))
         oy, ox = np.nonzero(outline)
