@@ -2,11 +2,11 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: "xrf-visualizer"
 type: software
-description: "Plotly Dash visualizer for XRF cubes (HDF5/.npz/.npy): 2-D map + spectrum with spectral-interval and ROI selection."
+description: "Plotly Dash visualizer for XRF cubes (HDF5/.npz/.npy/FITS/OME-TIFF): 2-D map + spectrum with spectral-interval, ROI and lasso selection."
 authors:
   - name: "Alessandro Bombini"
-version: 0.1.2
-date-released: 2026-11-17
+version: 0.1.4
+date-released: 2026-12-14
 license: MIT
 repository-code: "https://github.com/androbomb/dash-xrf-visualizer"
 url: "https://github.com/androbomb/dash-xrf-visualizer"

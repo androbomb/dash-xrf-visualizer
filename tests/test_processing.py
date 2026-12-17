@@ -18,6 +18,7 @@ from xrf_visualizer.processing import (
     require_backend,
     spectrum_from_points,
     spectrum_from_roi,
+    spectrum_from_mask,
 )
 
 FIX = Path(__file__).parent / "fixtures"
@@ -71,6 +72,28 @@ def test_acquisition_mask_excludes_missing_pixels(cube):
     assert np.isnan(image[0, 0])
     np.testing.assert_array_equal(
         spectrum_from_roi(cube, 0, 20, 0, 40, mask), cube[10, 30].astype(np.float64))
+
+
+def test_spectrum_from_mask(cube):
+    sel = np.zeros(cube.shape[:2], dtype=bool)
+    sel[10, 30] = True
+    sel[19, 39] = True
+    a64 = cube.astype(np.float64)
+    np.testing.assert_array_equal(spectrum_from_mask(cube, sel),
+                                  a64[10, 30] + a64[19, 39])
+    assert spectrum_from_mask(cube, sel).dtype == np.float64
+    np.testing.assert_array_equal(
+        spectrum_from_mask(cube, np.zeros_like(sel)), np.zeros(cube.shape[-1]))
+
+
+def test_spectrum_from_mask_acquisition_mask(cube):
+    sel = np.zeros(cube.shape[:2], dtype=bool)
+    sel[10, 30] = True
+    sel[7, 5] = True
+    acq = np.zeros(cube.shape[:2], dtype=bool)
+    acq[10, 30] = True  # (7, 5) invalid -> excluded
+    np.testing.assert_array_equal(spectrum_from_mask(cube, sel, acq),
+                                  cube[10, 30].astype(np.float64))
 
 
 def test_out_of_range_raises_value_error(cube):

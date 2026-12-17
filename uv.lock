@@ -1183,8 +1183,20 @@ wheels = [
 ]
 
 [[package]]
+name = "xrf-fgk"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c1/25/4192e266913a9857fbd10dd3a825e8d1cf796de7a3c774e2a1840f2bbad4/xrf_fgk-0.1.0.tar.gz", hash = "sha256:8eaae8e98f19c23ab503c0137430373f071e8ac2022e3c9b4e4a49105abb49bf", size = 45847, upload-time = "2026-12-07T13:03:51.76Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/13/a2/dc61728b502955a12af865aac54a5ae5546c11123dfb44597fccb565e5bf/xrf_fgk-0.1.0-py3-none-any.whl", hash = "sha256:8c822622cb2866a76d2422de636915159ab3653a88d870f796e319646cdc71b0", size = 24951, upload-time = "2026-12-07T13:03:50.745Z" },
+]
+
+[[package]]
 name = "xrf-visualizer"
-version = "0.1.3"
+version = "0.1.4"
 source = { editable = "." }
 dependencies = [
     { name = "chnet-xrf-raw-data-converter", extra = ["fits"] },
@@ -1194,6 +1206,11 @@ dependencies = [
     { name = "jax" },
     { name = "numpy" },
     { name = "plotly" },
+]
+
+[package.optional-dependencies]
+clustering = [
+    { name = "xrf-fgk" },
 ]
 
 [package.dev-dependencies]
@@ -1211,7 +1228,9 @@ requires-dist = [
     { name = "jax" },
     { name = "numpy" },
     { name = "plotly" },
+    { name = "xrf-fgk", marker = "extra == 'clustering'", specifier = "==0.1.0" },
 ]
+provides-extras = ["clustering"]
 
 [package.metadata.requires-dev]
 dev = [
