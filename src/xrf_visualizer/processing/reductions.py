@@ -46,7 +46,9 @@ def spectrum_from_roi(cube, y0, y1, x0, x1, mask=None):
         raise ValueError(f"col range [{x0}:{x1}] outside [0:{w}]")
     a = _on_device(cube)[y0:y1, x0:x1, :]
     if mask is not None:
-        a = a * jnp.asarray(mask, dtype=bool)[y0:y1, x0:x1, None]
+        # F1: NaN outside the acquisition mask must not poison the sum
+        # (multiplying by the bool mask kept NaN: NaN * False = NaN).
+        a = jnp.where(jnp.asarray(mask, dtype=bool)[y0:y1, x0:x1, None], a, 0)
     return np.asarray(jnp.sum(a, axis=(0, 1), dtype=_F64))
 
 
@@ -63,7 +65,9 @@ def spectrum_from_points(cube, rows, cols, mask=None):
         return np.zeros(c, dtype=np.float64)
     a = _on_device(cube)[np.asarray(rows), np.asarray(cols), :]
     if mask is not None:
-        a = a * jnp.asarray(mask, dtype=bool)[np.asarray(rows), np.asarray(cols), None]
+        # F1: NaN outside the acquisition mask must not poison the sum
+        # (multiplying by the bool mask kept NaN: NaN * False = NaN).
+        a = jnp.where(jnp.asarray(mask, dtype=bool)[np.asarray(rows), np.asarray(cols), None], a, 0)
     return np.asarray(jnp.sum(a, axis=0, dtype=_F64))
 
 

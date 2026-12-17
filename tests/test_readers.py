@@ -181,6 +181,20 @@ def test_download_cube_refuses_non_public_destinations():
             download_cube(url)
 
 
+def test_download_cube_refuses_mixed_public_private_dns(monkeypatch):
+    # Audit must-fix #9: a name resolving to ONE public and ONE private
+    # address must not slip through the guard (any() let it through).
+    import socket
+
+    def fake_getaddrinfo(host, port):
+        return [(2, 1, 6, "", ("93.184.216.34", 0)),
+                (2, 1, 6, "", ("192.168.1.10", 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    with pytest.raises(ValueError, match="non-public"):
+        download_cube("http://example.com/cube.npz")
+
+
 def test_download_redirect_to_non_public_is_rechecked():
     # F10: a public URL must not be able to redirect the fetch to an
     # internal address; every hop is re-checked.

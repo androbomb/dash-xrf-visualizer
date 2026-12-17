@@ -180,7 +180,7 @@ path_to_file = None  # or e.g. "my_cube.h5"
 from xrf_visualizer.data import load_cube
 from xrf_visualizer.ui   import build_app
 
-cube = load_cube(path_to_file).array if path_to_file else None
+cube = load_cube(path_to_file) if path_to_file else None
 app  = build_app(cube)
 app.run(jupyter_mode="inline", debug=False, jupyter_height=800)
 ```

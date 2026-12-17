@@ -103,7 +103,15 @@ def test_build_app(cube):
     assert acc.start_collapsed is True
     for graph_id in ("elemental-map", "elemental-spectrum"):
         assert _component(app.layout, graph_id).style["height"] == 450
-    assert _component(app.layout, "analysis-labels").style["height"] == 420
+    if "analysis-labels" in ids:
+        labels = _component(app.layout, "analysis-labels")
+        assert labels is not None
+        assert labels.style["height"] == 420
+    else:
+        # Without the xrf-fgk extra the whole analysis panel is unmounted —
+        # that is the env the publish gate runs (audit must-fix #8).
+        for missing in ("analysis-labels", "analysis-variance", "analysis-run-pca"):
+            assert missing not in ids
 
 
 def test_dark_theme_control_labels_and_reversed_gray_default(cube):
@@ -414,8 +422,12 @@ def test_http_map_controls_and_calibration(cube):
     assert reset == {"zmin": None, "zmax": None} and (zmin, zmax) == (None, None)
     reset_fig = _http_callback(app, "map.figure", {**base, "scale-store.data": reset},
                                {}, "scale-store.data")
-    assert "cmin" not in reset_fig["layout"]["coloraxis"]
-    assert "cmax" not in reset_fig["layout"]["coloraxis"]
+    # No explicit scale: the shared auto range (finite RAW values of the
+    # whole map) is always applied now (audit must-fix #2).
+    from xrf_visualizer.ui.app import _map_autorange
+    auto_lo, auto_hi = _map_autorange(map_from_channels(cube, 0, C))
+    assert reset_fig["layout"]["coloraxis"]["cmin"] == auto_lo
+    assert reset_fig["layout"]["coloraxis"]["cmax"] == auto_hi
 
     cal_key = next(k for k, spec in app.callback_map.items()
                    if any(item["id"] == "cal-input-store" for item in spec["inputs"]))
@@ -666,7 +678,7 @@ def test_clear_selection_resets_both_plots(cube):
     cleared = _http_callback(app, key,
         {"apply-points.n_clicks": 1, "clear.n_clicks": 1},
         {"pt-rows.value": "2", "pt-cols.value": "3"}, "clear.n_clicks")
-    assert cleared == ([], "", [0, H, 0, W], [0, C])
+    assert cleared == ([], "", [0, H, 0, W], [0, C], None, False, False)
     mapfig = _http_callback(app, "map.figure",
         {"ch-store.data": cleared[3], "roi-store.data": cleared[2],
          "points-store.data": cleared[0], "colorscale.value": "Viridis", "log.value": [],

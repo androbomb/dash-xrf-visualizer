@@ -133,6 +133,21 @@ def _png_chunk(kind, data):
             + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
 
 
+def _map_autorange(image):
+    """Full-map [min, max] over finite values only, in RAW counts, with the
+    constant-range rule (v, v+1) — the same rule the figure and the PNG
+    encoder apply after their single log1p (audit must-fix #2). NaN outside
+    the acquisition mask never poisons the range."""
+    finite = image[np.isfinite(image)]
+    if finite.size:
+        lo, hi = float(finite.min()), float(finite.max())
+    else:
+        lo = hi = 0.0
+    if hi == lo:
+        hi = lo + 1.0
+    return lo, hi
+
+
 def _map_png_bytes(image, colorscale="Greys_r", zmin=None, zmax=None, log=False,
                    overlay=None):
     """Encode one source map value per RGBA PNG pixel, with no plot furniture.
@@ -314,19 +329,14 @@ def _fit_energy_grid(grid):
     return float(m), float(q)
 
 
-def _cal_matches_grid(calibration, grid):
-    """True when the stored m/q is the file axis itself (the linear fit of
-    the grid), i.e. the user has not overridden it with a manual calibration."""
-    if not calibration or grid is None:
-        return False
-    try:
-        m = float(calibration.get("m"))
-        q = float(calibration.get("q") or 0.0)
-    except (TypeError, ValueError):
-        return False
-    fit_m, fit_q = _fit_energy_grid(grid)
-    return (abs(m - fit_m) <= 1e-9 * max(1.0, abs(fit_m))
-            and abs(q - fit_q) <= 1e-9 * max(1.0, abs(fit_q)))
+def _analysis_sig(gen, roi, ch, scope_spatial, scope_spectral, std):
+    """Selection signature a committed PCA/GK result belongs to
+    (audit must-fix #5): any change to the resolved selection inputs
+    invalidates both results, independently of the dataset revision."""
+    return (gen, scope_spatial,
+            tuple(int(v) for v in roi) if scope_spatial == "roi" else (),
+            tuple(int(v) for v in ch) if scope_spectral == "interval" else (),
+            bool("yes" in (std or [])))
 
 
 def _x_on(xmode, m, grid):
@@ -748,6 +758,8 @@ def build_app(cube=None):
              "name": Path(getattr(cube, "path", "") or "cube").name,
              "energy": getattr(cube, "energy", None),
              "mask": getattr(cube, "mask", None),
+             "cal_source": ("file" if getattr(cube, "energy", None) is not None
+                            else None),  # provenance of cal-store: "file" | "manual"
              "metadata": getattr(cube, "metadata", None),
              "revision": 0,   # server-side dataset revision (F11)
              "result": None,  # committed ResultRecord, or None
@@ -758,6 +770,18 @@ def build_app(cube=None):
              "clustering_sig": None,  # selection signature the results belong to
              "lasso_cells": None}  # integrated lasso cells [col, row], or None
     state_lock = threading.Lock()  # guards revision bump, result commit, cache slots
+
+    def _active_grid(calibration):
+        """File energy grid (uniform or not) unless a MANUAL calibration has
+        been applied. Provenance, not a numeric likeness to the grid fit: a
+        manual Apply always wins, even when its m/q coincides with the fit
+        (audit must-fix #4)."""
+        if calibration:
+            with state_lock:
+                if state["cal_source"] == "manual":
+                    return None
+        with state_lock:
+            return state["energy"]
 
     def _cached_map_image(c, revision, s, e):
         """Last (H, W) channel sum for (revision, s, e): a palette, ROI,
@@ -1047,13 +1071,22 @@ def build_app(cube=None):
         # dash 4.5: single Output -> return the raw value (no [..] wrap)
         scale = scale or {}
         m, q = (calibration or {}).get("m"), (calibration or {}).get("q")
-        grid = state["energy"] if m is None else None
+        grid = _active_grid(calibration)
         with state_lock:
             lasso_cells = state["lasso_cells"] if lasso_active else None
-        return map_figure(c, s, e, scale.get("zmin"), scale.get("zmax"),
+        image = _cached_map_image(c, rev, s, e)
+        # Explicit scale bounds win; the auto range comes from the full map
+        # finite values (RAW counts, shared rule) — the single log1p stays in
+        # the figure/PNG encoder (audit must-fix #2).
+        zmin, zmax = scale.get("zmin"), scale.get("zmax")
+        if zmin is None or zmax is None:
+            lo, hi = _map_autorange(image)
+            zmin = lo if zmin is None else zmin
+            zmax = hi if zmax is None else zmax
+        return map_figure(c, s, e, zmin, zmax,
                           cscale, bool(log), m, q, roi, points,
                           show_energy=_x_on(xmode, m, grid), grid=grid,
-                          image=_cached_map_image(c, rev, s, e),
+                          image=image,
                           lasso_cells=lasso_cells,
                           lasso_visible=bool(lasso_visible),
                           lasso_mode=bool(lasso_mode))
@@ -1110,15 +1143,16 @@ def build_app(cube=None):
         start, end = channels or [0, c.shape[2]]
         image = _cached_map_image(c, rev, start, end)
         # F7: the limits come from the full map, before the ROI crop —
-        # exactly what the on-screen figure normalizes with.
-        full = np.log1p(image) if log else image
+        # exactly what the on-screen figure normalizes with. Finite values
+        # only, RAW counts, shared rule: the single log1p stays in the
+        # encoder (audit must-fix #2).
         scale = scale or {}
         zmin = scale.get("zmin")
         zmax = scale.get("zmax")
-        if zmin is None:
-            zmin = float(full.min())
-        if zmax is None:
-            zmax = float(full.max())
+        if zmin is None or zmax is None:
+            lo, hi = _map_autorange(image)
+            zmin = lo if zmin is None else zmin
+            zmax = hi if zmax is None else zmax
         full_h, full_w = image.shape
         if roi:
             y0, y1, x0, x1 = _clamp_roi(*image.shape, *roi)
@@ -1156,7 +1190,7 @@ def build_app(cube=None):
             pts = keep or None
         # F3: an empty ROI stays empty (zero spectrum); no full-frame fallback.
         m, q = (calibration or {}).get("m"), (calibration or {}).get("q")
-        grid = state["energy"] if m is None else None
+        grid = _active_grid(calibration)
         with state_lock:
             # the active lasso owns the spectrum while visible; hidden, the
             # panel goes back to the previous selection (points / ROI)
@@ -1257,10 +1291,8 @@ def build_app(cube=None):
             return no_update, no_update, no_update, "Enter both energy bounds (keV)"
         # manual m/q wins over the file axis; a non-uniform file axis is
         # inverted by lookup (no m/q needed)
-        grid = state["energy"]
+        grid = _active_grid(calibration)
         use_grid = grid is not None
-        if calibration and not _cal_matches_grid(calibration, grid):
-            use_grid = False
         try:
             if use_grid:
                 s, e = _energy_interval_channels(e_lo, e_hi, None, c.shape[2], energy=grid)
@@ -1306,7 +1338,12 @@ def build_app(cube=None):
         if not mode or not selected:
             return no_update
         points = selected.get("points") if isinstance(selected, dict) else selected
-        if not isinstance(points, list) or not points:
+        if points is None or not isinstance(points, list):
+            return no_update
+        # An explicit empty selection (points == []) is a real signal: it
+        # clears the candidate region instead of silently keeping the
+        # previous one (audit must-fix #7).
+        if not points:
             return no_update
         c = state["cube"]
         if c is None:
@@ -1527,6 +1564,11 @@ def build_app(cube=None):
         record = state.get("result")
         if not meta or record is None:
             return _empty_figure("Apply calibration, add lines, then Compute")
+        # Stale-view guard (audit must-fix #6): the meta store must describe
+        # exactly this committed record, or the gallery would pair a new
+        # result with an older per-line metadata (or an index past len).
+        if meta != record.metadata:
+            return _empty_figure("Elemental result changed — run Compute again")
         index = min(int(index or 0), len(meta) - 1)
         current = meta[index]
         if "shared" in (shared or []):
@@ -1548,6 +1590,8 @@ def build_app(cube=None):
         record = state.get("result")
         if not meta or record is None:
             return _empty_figure("Spectrum appears after Compute")
+        if meta != record.metadata:
+            return _empty_figure("Elemental result changed — run Compute again")
         index = min(int(index or 0), len(meta) - 1)
         return _elemental_spectrum_figure(record.spectrum, record.calibration,
                                           meta[index], bool(log and "log" in log))
@@ -1563,6 +1607,8 @@ def build_app(cube=None):
         record = state.get("result")
         if not meta or record is None:
             return no_update, "Compute maps first"
+        if meta != record.metadata:
+            return no_update, "Elemental result changed — run Compute again"
         maps = record.maps
         calibration = record.calibration
         shared_range = (min(item["minimum"] for item in meta),
@@ -1621,9 +1667,7 @@ def build_app(cube=None):
             return no_update, "Load a cube first"
         try:
             channels = state["cube"].shape[2]
-            grid = state["energy"]
-            if grid is not None and not _cal_matches_grid(calibration, grid):
-                grid = None  # explicit manual calibration overrides the file axis
+            grid = _active_grid(calibration)  # manual Apply wins over the file axis
             start, end = _line_channel_range(line_energy, width, calibration, channels,
                                              energy=grid)
             width = float(width)
@@ -1633,7 +1677,10 @@ def build_app(cube=None):
 
     @app.callback([Output("points-store", "data"), Output("msg", "children"),
                    Output("roi-store", "data", allow_duplicate=True),
-                   Output("ch-store", "data", allow_duplicate=True)],
+                   Output("ch-store", "data", allow_duplicate=True),
+                   Output("lasso-cells-store", "data", allow_duplicate=True),
+                   Output("lasso-active", "data", allow_duplicate=True),
+                   Output("lasso-visible", "data", allow_duplicate=True)],
                   Input("apply-points", "n_clicks"), Input("clear", "n_clicks"),
                   State("pt-rows", "value"), State("pt-cols", "value"),
                   prevent_initial_call=True)
@@ -1641,18 +1688,23 @@ def build_app(cube=None):
         c = state["cube"]
         if ctx.triggered_id == "clear":
             H, W, C = c.shape if c is not None else (0, 0, 0)
-            return [], "", [0, H, 0, W], [0, C]
+            # Clear selection also resets the lasso candidate region: a new
+            # selection starts from a clean slate (audit must-fix #7).
+            with state_lock:
+                state["lasso_cells"] = None
+            return [], "", [0, H, 0, W], [0, C], None, False, False
         if c is None:
-            return no_update, "Load a cube first (upload or link)", no_update, no_update
+            return no_update, "Load a cube first (upload or link)", no_update, no_update, \
+                no_update, no_update, no_update
         H, W, _ = c.shape
         try:
             pts = [[r, c_] for r, c_ in _parse_points(rows_s, cols_s)]
             bad = [p for p in pts if not (0 <= p[0] < H and 0 <= p[1] < W)]
             if bad:
                 raise ValueError(f"point {bad[0]} out of bounds ({H}x{W})")
-            return pts, "", no_update, no_update
+            return pts, "", no_update, no_update, no_update, no_update, no_update
         except ValueError as e:
-            return no_update, str(e), no_update, no_update
+            return no_update, str(e), no_update, no_update, no_update, no_update, no_update
 
     def _calibration_point_rows(points):
         return [dbc.Row(className="g-1 align-items-center mb-1", children=[
@@ -1699,6 +1751,8 @@ def build_app(cube=None):
             m, q = _calibration_from_points(points or [])
         except (TypeError, ValueError, np.linalg.LinAlgError) as error:
             return no_update, no_update, str(error), no_update, no_update, no_update
+        with state_lock:
+            state["cal_source"] = "manual"
         message = f"Applied fit from {len(points)} points: m = {m:.17g}, q = {q:.17g} keV"
         return {"m": m, "q": q}, message, message, False, format(m, ".17g"), format(q, ".17g")
 
@@ -1717,6 +1771,8 @@ def build_app(cube=None):
                 raise ValueError
         except (TypeError, ValueError):
             return no_update, "Enter finite m > 0 and q values", no_update
+        with state_lock:
+            state["cal_source"] = "manual"
         return {"m": m, "q": q}, f"Applied: E = {m} × channel + {q} keV", False
 
     @app.callback(Output("show-energy", "value"),
@@ -1834,6 +1890,7 @@ def build_app(cube=None):
                 state["result"] = None
                 state["pca"], state["gk"] = None, None
                 state["lasso_cells"] = None
+                state["cal_source"] = None
             return _commit_load(None, "", gen)
         if ctx.triggered_id == "load-url":
             if not (url and url.strip()):
@@ -1860,6 +1917,7 @@ def build_app(cube=None):
             state["result"] = None
             state["pca"], state["gk"] = None, None
             state["lasso_cells"] = None
+            state["cal_source"] = "file" if cube.energy is not None else None
         return _commit_load(arr, name, gen, cube)
 
     # --- Spectral analysis: PCA + fuzzy GK (xrf-fgk extra) -------------------
@@ -1904,10 +1962,7 @@ def build_app(cube=None):
             n_sel, d = int(mask.sum()), len(channels)
             # Resolved selection (not raw controls): a zoom with scope "full"
             # must not invalidate, while the same zoom with scope "roi" does.
-            sig = (gen, scope_spatial,
-                   tuple(int(v) for v in roi) if scope_spatial == "roi" else (),
-                   tuple(int(v) for v in ch) if scope_spectral == "interval" else (),
-                   bool("yes" in (std or [])))
+            sig = _analysis_sig(gen, roi, ch, scope_spatial, scope_spectral, std)
             with state_lock:
                 if state["clustering_sig"] != sig:
                     state["pca"], state["gk"], state["clustering_sig"] = None, None, sig
@@ -1960,7 +2015,10 @@ def build_app(cube=None):
         @app.callback([Output("analysis-pca-status", "children", allow_duplicate=True),
                        Output("analysis-variance", "figure", allow_duplicate=True),
                        Output("analysis-pc-index", "data", allow_duplicate=True),
-                       Output("analysis-run-gk", "disabled", allow_duplicate=True)],
+                       Output("analysis-run-gk", "disabled", allow_duplicate=True),
+                       Output("analysis-gk-status", "children", allow_duplicate=True),
+                       Output("analysis-labels", "figure", allow_duplicate=True),
+                       Output("analysis-membership-gallery", "children", allow_duplicate=True)],
                       Input("analysis-run-pca", "n_clicks"),
                       State("analysis-n-pca", "value"),
                       State("analysis-standardize", "value"),
@@ -1974,7 +2032,8 @@ def build_app(cube=None):
                 c, revision, acq, name = (state["cube"], state["revision"],
                                           state["mask"], state["name"])
             if c is None:
-                return "Load a cube first", no_update, no_update, True
+                return "Load a cube first", no_update, no_update, True, \
+                    no_update, no_update, no_update
             try:
                 mask, channels = _analysis_selection(c, acq, roi, ch,
                                                      scope_spatial, scope_spectral)
@@ -1986,12 +2045,18 @@ def build_app(cube=None):
                 with state_lock:
                     pca0 = state["pca"]
                 return (f"PCA: {err}", no_update, no_update,
-                        pca0 is None or int(n_pca or 1) > pca0.n_computed)
+                        pca0 is None or int(n_pca or 1) > pca0.n_computed,
+                        no_update, no_update, no_update)
             # F11: the dataset changed while we computed — never publish it.
+            # Audit must-fix #5: the same holds for a SELECTION change (the
+            # revision only bumps on load/clear): an in-flight PCA computed on
+            # a previous selection must not be committed.
+            sig = _analysis_sig(_gen, roi, ch, scope_spatial, scope_spectral, std)
             with state_lock:
-                if state["revision"] != revision:
-                    return ("Dataset changed during compute — run PCA again",
-                            no_update, no_update, True)
+                if state["revision"] != revision or state["clustering_sig"] != sig:
+                    return ("Selection changed during compute — run PCA again",
+                            no_update, no_update, True,
+                            no_update, no_update, no_update)
                 state["pca"] = result
                 state["gk"] = None
             retained = max(1, min(int(n_pca or 1), result.n_computed))
@@ -2001,7 +2066,9 @@ def build_app(cube=None):
                     + (f", {result.n_excluded} all-zero excluded"
                        if result.n_excluded else ""),
                     _variance_figure(result.explained_variance_ratio, retained), 0,
-                    False)
+                    False, "",
+                    _empty_figure("Run clustering to view the dominant-cluster map"),
+                    [])
 
         @app.callback(Output("analysis-pc-index", "data", allow_duplicate=True),
                       Input("analysis-pc-prev", "n_clicks"),
@@ -2043,8 +2110,13 @@ def build_app(cube=None):
                       State("analysis-n-pca", "value"), State("analysis-k", "value"),
                       State("analysis-m", "value"), State("analysis-max-iter", "value"),
                       State("analysis-seed", "value"),
+                      State("gen", "data"), State("roi-store", "data"),
+                      State("ch-store", "data"),
+                      State("analysis-spatial-scope", "value"),
+                      State("analysis-spectral-scope", "value"),
                       prevent_initial_call=True)
-        def _run_gk(_n, n_pca, k, m, it, seed):
+        def _run_gk(_n, n_pca, k, m, it, seed, _gen, roi, ch, scope_spatial,
+                    scope_spectral, std):
             with state_lock:
                 pca, revision = state["pca"], state["revision"]
             if pca is None:
@@ -2056,9 +2128,14 @@ def build_app(cube=None):
                                     seed=int(seed or 0))
             except ValueError as err:
                 return f"Clustering: {err}", no_update, no_update
+            # Audit must-fix #5: the PCA it clusters was committed for a
+            # specific selection; if the selection moved on, the in-flight GK
+            # belongs to the old selection — never publish it.
+            sig = _analysis_sig(_gen, roi, ch, scope_spatial, scope_spectral, std)
             with state_lock:
-                if state["pca"] is not pca or state["revision"] != revision:
-                    return "Dataset changed during compute — run again", \
+                if state["pca"] is not pca or state["revision"] != revision \
+                        or state["clustering_sig"] != sig:
+                    return "Selection changed during compute — run again", \
                         no_update, no_update
                 state["gk"] = result
             z = dominant_cluster_map(result.memberships, pca.mask)

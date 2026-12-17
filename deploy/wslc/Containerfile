@@ -10,4 +10,4 @@ COPY src/ ./src/
 # otherwise the app starts empty and the user uploads a file or pastes a
 # link in the UI. Bind-mount the data dir read-only at /data when using it.
 EXPOSE 8765
-CMD ["/app/.venv/bin/python", "-c", "import os; from xrf_visualizer.data import load_cube; from xrf_visualizer.ui import build_app; p = os.environ.get('XRF_CUBE') or None; build_app(load_cube(p).array if p else None).run(host='0.0.0.0', port=8765)"]
+CMD ["/app/.venv/bin/python", "-c", "import os; from xrf_visualizer.data import load_cube; from xrf_visualizer.ui import build_app; p = os.environ.get('XRF_CUBE') or None; build_app(load_cube(p) if p else None).run(host='0.0.0.0', port=8765)"]

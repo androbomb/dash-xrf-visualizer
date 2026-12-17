@@ -375,8 +375,13 @@ def _assert_public_url(url: str) -> None:
         infos = socket.getaddrinfo(host, None)
     except socket.gaierror as e:
         raise ValueError(f"cannot resolve host {host!r}") from e
-    if not any(ipaddress.ip_address(info[4][0]).is_global for info in infos):
-        raise ValueError(f"refusing to download from non-public address {host!r}")
+    # ALL resolved addresses must be public: a name with one public and one
+    # private record must not slip through the guard (audit must-fix #9).
+    bad = [info[4][0] for info in infos
+           if not ipaddress.ip_address(info[4][0]).is_global]
+    if bad:
+        raise ValueError(
+            f"refusing to download from non-public address {host!r} ({bad[0]})")
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):

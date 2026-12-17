@@ -30,7 +30,7 @@ GPU variant is in `uv/README.md` and remains NOT TESTED.
 4. Alternatively, standalone server (preloaded cube):
 
    ```bash
-   uv run python -c "from xrf_visualizer.data import load_cube; from xrf_visualizer.ui import build_app; build_app(load_cube('path/to/cube.npz').array).run(host='127.0.0.1', port=8765)"
+   uv run python -c "from xrf_visualizer.data import load_cube; from xrf_visualizer.ui import build_app; build_app(load_cube('path/to/cube.npz')).run(host='127.0.0.1', port=8765)"
    ```
 
    Or start empty (M6): `build_app(None)` — the page opens with

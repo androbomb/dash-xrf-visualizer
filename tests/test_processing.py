@@ -74,6 +74,23 @@ def test_acquisition_mask_excludes_missing_pixels(cube):
         spectrum_from_roi(cube, 0, 20, 0, 40, mask), cube[10, 30].astype(np.float64))
 
 
+def test_masked_nan_pixels_do_not_poison_spectra():
+    # Audit must-fix #1: NaN outside the acquisition mask must not
+    # propagate into ROI/points spectra (NaN * False = NaN).
+    data = np.ones((3, 3, 4), dtype=np.float64)
+    data[1, 1, :] = np.nan
+    data[2, 2, :] = np.nan
+    mask = np.ones((3, 3), dtype=bool)
+    mask[1, 1] = False
+    mask[2, 2] = False
+    spec = spectrum_from_roi(data, 0, 3, 0, 3, mask)
+    assert np.all(np.isfinite(spec))
+    np.testing.assert_array_equal(spec, np.full(4, 7.0))
+    pts = spectrum_from_points(data, [0, 1, 2], [0, 1, 2], mask)
+    assert np.all(np.isfinite(pts))
+    np.testing.assert_array_equal(pts, np.array([1.0, 1.0, 1.0, 1.0]))
+
+
 def test_spectrum_from_mask(cube):
     sel = np.zeros(cube.shape[:2], dtype=bool)
     sel[10, 30] = True

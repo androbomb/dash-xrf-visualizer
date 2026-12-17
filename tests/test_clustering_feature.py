@@ -82,12 +82,13 @@ def test_e2e_pca_and_gk_flow(app):
     assert "Run PCA" in var_fig["layout"]["annotations"][0]["text"]
 
     # R: PCA on the full selection; M = min(max(5, 20), rank) = 20.
-    (status, var_fig, pc_index, gk_disabled) = _run_pca(
+    (status, var_fig, pc_index, gk_disabled, gk_status, labels, gallery) = _run_pca(
         app, 1, **{"analysis-n-pca.value": 5, "analysis-standardize.value": ["yes"],
                    "gen.data": 1, "roi-store.data": [0, H, 0, W], "ch-store.data": [0, C],
                    "analysis-spatial-scope.value": "full",
                    "analysis-spectral-scope.value": "full"})
     assert status.startswith("PCA: 20 components computed, 5 retained")
+    assert gk_status == "" and gallery == []  # a fresh PCA clears the GK view
     assert "first 20 PCs shown" in var_fig["layout"]["title"]["text"]
     assert pc_index == 0
     assert gk_disabled is False  # R enables the GK button itself (S does not re-fire)
@@ -106,8 +107,10 @@ def test_e2e_pca_and_gk_flow(app):
                           "analysis-pc-prev.n_clicks") == 4
 
     # G: fuzzy GK over the retained scores; exactly K cards + K discrete colors.
-    gk = _fn(app, _key(app, "analysis-gk-status", **{"analysis-input-summary": 1}))
-    (status, labels, cards) = gk(1, 5, 4, 2.3, 200, 0)
+    gk = _fn(app, _key(app, "analysis-gk-status",
+                       **{"analysis-input-summary": 1, "analysis-pca-status": 1}))
+    (status, labels, cards) = gk(1, 5, 4, 2.3, 200, 0,
+                                 1, [0, H, 0, W], [0, C], "full", "full", ["yes"])
     assert status.startswith("GK: K=4, m=2.3")
     cb = labels["layout"]["coloraxis"]["colorbar"]
     assert list(cb["tickvals"]) == [0.5, 1.5, 2.5, 3.5]
@@ -132,14 +135,15 @@ def test_e2e_pca_and_gk_flow(app):
     assert "Run PCA" in var_fig["layout"]["annotations"][0]["text"]
 
     # R + G again on the ROI selection: fresh results, K=3.
-    (status, var_fig, pc_index, gk_disabled) = _run_pca(
+    (status, var_fig, pc_index, gk_disabled, gk_status, labels, gallery) = _run_pca(
         app, 2, **{"analysis-n-pca.value": 3, "analysis-standardize.value": ["yes"],
                    "gen.data": 1, "roi-store.data": [10, 20, 10, 20], "ch-store.data": [0, C],
                    "analysis-spatial-scope.value": "roi",
                    "analysis-spectral-scope.value": "full"})
     assert status.startswith("PCA: 20 components computed, 3 retained")
     assert gk_disabled is False
-    (status, labels, cards) = gk(2, 3, 3, 2.3, 200, 0)
+    (status, labels, cards) = gk(2, 3, 3, 2.3, 200, 0,
+                                 1, [10, 20, 10, 20], [0, C], "roi", "full", ["yes"])
     assert status.startswith("GK: K=3") and len(cards) == 3
     assert labels["layout"]["coloraxis"]["cmax"] == 3.5
 
@@ -165,10 +169,40 @@ def test_e2e_pca_and_gk_flow(app):
     assert out[0] is no_update and out[2] is no_update
 
     # G: max_iter=2 must finish (converged or not) and report n_iter <= 2.
-    (status, _l, _c) = gk(3, 3, 3, 2.3, 2, 0)
+    (status, _l, _c) = gk(3, 3, 3, 2.3, 2, 0,
+                          1, [10, 20, 10, 20], [0, C], "roi", "full", ["yes"])
     assert status.startswith("GK: K=3, m=2.3")
     n_iter = int(status.split(", ")[2].split(" ")[0])
     assert 1 <= n_iter <= 2 and ("NOT converged" in status) == (n_iter == 2)
+
+
+@needs_engine
+def test_inflight_compute_rejected_after_selection_change(app):
+    # Audit must-fix #5: a PCA captured on an earlier selection must not be
+    # committed once the selection has moved on (the commit gate used to
+    # check only the cube revision, which a selection change does not bump).
+    _run_pca(app, 1, **{"analysis-n-pca.value": 5,
+                        "analysis-standardize.value": ["yes"],
+                        "gen.data": 1, "roi-store.data": [0, H, 0, W],
+                        "ch-store.data": [0, C],
+                        "analysis-spatial-scope.value": "full",
+                        "analysis-spectral-scope.value": "full"})
+    # The selection moves on: _analysis_controls clears the committed PCA.
+    _s(app, **{"analysis-spatial-scope.value": "roi",
+               "roi-store.data": [10, 20, 10, 20]})
+    # Simulate the stale in-flight commit (triggered before the move).
+    out = _run_pca(app, 2, **{"analysis-n-pca.value": 5,
+                              "analysis-standardize.value": ["yes"],
+                              "gen.data": 1, "roi-store.data": [0, H, 0, W],
+                              "ch-store.data": [0, C],
+                              "analysis-spatial-scope.value": "full",
+                              "analysis-spectral-scope.value": "full"})
+    assert out[0] == "Selection changed during compute — run PCA again"
+    # Over HTTP, Dash drops no_update outputs (the helper maps them to None);
+    # only the status text and the GK button state were actually published.
+    assert out[1] is None and out[2] is None
+    assert out[3] is True  # no committed PCA -> the GK button stays disabled
+    assert out[4] is None and out[5] is None and out[6] is None
 
 
 def test_missing_extra_mounts_nothing(cube, monkeypatch):
