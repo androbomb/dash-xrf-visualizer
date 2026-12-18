@@ -5,8 +5,8 @@ type: software
 description: "Plotly Dash visualizer for XRF cubes (HDF5/.npz/.npy/FITS/OME-TIFF): 2-D map + spectrum with spectral-interval, ROI and lasso selection."
 authors:
   - name: "Alessandro Bombini"
-version: 0.1.4
-date-released: 2026-12-14
+version: 0.1.5
+date-released: 2026-12-18
 license: MIT
 repository-code: "https://github.com/androbomb/dash-xrf-visualizer"
 url: "https://github.com/androbomb/dash-xrf-visualizer"

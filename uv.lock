@@ -184,7 +184,7 @@ wheels = [
 
 [[package]]
 name = "chnet-xrf-raw-data-converter"
-version = "0.1.4"
+version = "0.1.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "h5py" },
@@ -192,9 +192,9 @@ dependencies = [
     { name = "tifffile" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/72/4e/6d84cc95592f722ef20e0afd09b0b00532d8a677113376ac41cd74d31669/chnet_xrf_raw_data_converter-0.1.4.tar.gz", hash = "sha256:3246cf0a6fd1a7df47b73176e2e3625e026b0aa82f3430f96eed4dbd2e994ec5", size = 153107, upload-time = "2026-11-26T09:38:26.546Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0a/7b/03b1d67717a7c51470b6018286144d9d6e183470a89b3eab7c10233d8855/chnet_xrf_raw_data_converter-0.1.5.tar.gz", hash = "sha256:c2fa5b6fbe8f404ef4ac0bf923870e64540d77c76c8c1f420a4e3773320a9c12", size = 154751, upload-time = "2026-11-28T17:23:24.414Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/48/22/28698fc9dee7504daeb01bfcfe12804cff2e72ef34e69aedbbd48c05069e/chnet_xrf_raw_data_converter-0.1.4-py3-none-any.whl", hash = "sha256:68d8ade96d526cd66787da1cbbea644303531c1a525c332890675360778c2406", size = 33713, upload-time = "2026-11-26T09:38:25.287Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/0f/195407b4100f57cb1a0a44eec5cc76504f706dae780a3ded920173bf49ef/chnet_xrf_raw_data_converter-0.1.5-py3-none-any.whl", hash = "sha256:315b547c15ca3a408d1314f21a2aae58cecc80cbd39c92d19200764609722e90", size = 34524, upload-time = "2026-11-28T17:23:23.139Z" },
 ]
 
 [package.optional-dependencies]
@@ -1196,7 +1196,7 @@ wheels = [
 
 [[package]]
 name = "xrf-visualizer"
-version = "0.1.4"
+version = "0.1.5"
 source = { editable = "." }
 dependencies = [
     { name = "chnet-xrf-raw-data-converter", extra = ["fits"] },
@@ -1221,7 +1221,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "chnet-xrf-raw-data-converter", extras = ["fits"], specifier = "==0.1.4" },
+    { name = "chnet-xrf-raw-data-converter", extras = ["fits"], specifier = ">=0.1.5,<0.2" },
     { name = "dash" },
     { name = "dash-bootstrap-components", specifier = ">=2.0.4" },
     { name = "h5py" },
