@@ -27,6 +27,7 @@ dash-bootstrap-components DARKLY theme, #4196B4 navbar, fluid container,
 5/7 columns, outline info buttons.
 """
 import base64
+import csv
 import json
 import math
 import re
@@ -34,7 +35,8 @@ import struct
 import threading
 import zipfile
 import zlib
-from io import BytesIO
+from datetime import datetime, timezone
+from io import BytesIO, StringIO
 from html import escape as html_escape
 from pathlib import Path
 
@@ -404,9 +406,9 @@ def _elemental_spectrum_figure(spectrum, calibration, item, log=False):
                   annotation_text="Integration zone", annotation_position="top left")
     fig.add_vline(x=item["line_centre_keV"], line_dash="dash", line_color="#e67e22",
                   annotation_text=f"{item['line_name']} center")
-    fig.update_layout(title=f"Full-field spectrum — {item['line_name']} ({item['integration_width_keV']:g} keV)",
+    fig.update_layout(title=f"Total spectrum — {item['line_name']} ({item['integration_width_keV']:g} keV)",
                       xaxis_title="Energy (keV)",
-                      yaxis_title="log1p(sum counts)" if log else "sum counts",
+                      yaxis_title="log1p(counts)" if log else "counts",
                       margin=dict(l=55, r=15, t=55, b=40))
     return fig
 
@@ -428,7 +430,7 @@ def _spectrum_svg_bytes(spectrum, calibration, item, log=False):
     points = " ".join(f"{x(float(e)):.2f},{y(float(v)):.2f}"
                        for e, v in zip(energies, values)
                        if np.isfinite(e) and np.isfinite(v))
-    title = html_escape(f"Full-field spectrum — {item['line_name']} ({item['integration_width_keV']:g} keV)")
+    title = html_escape(f"Total spectrum — {item['line_name']} ({item['integration_width_keV']:g} keV)")
     zone_low, zone_high = item["integration_zone_keV"]
     zone_left, zone_right = max(x_min, zone_low), min(x_max, zone_high)
     lines = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
@@ -448,7 +450,7 @@ def _spectrum_svg_bytes(spectrum, calibration, item, log=False):
                   f'<line x1="{left}" y1="{top}" x2="{left}" y2="{height-bottom}" stroke="#222"/>',
                   f'<line x1="{left}" y1="{height-bottom}" x2="{width-right}" y2="{height-bottom}" stroke="#222"/>',
                   f'<text x="{(left+width-right)/2}" y="{height-18}" text-anchor="middle" font-family="sans-serif" font-size="18">Energy (keV)</text>',
-                  f'<text x="24" y="{height/2}" text-anchor="middle" transform="rotate(-90 24 {height/2})" font-family="sans-serif" font-size="18">{"log1p(sum counts)" if log else "sum counts"}</text>',
+                  f'<text x="24" y="{height/2}" text-anchor="middle" transform="rotate(-90 24 {height/2})" font-family="sans-serif" font-size="18">{"log1p(counts)" if log else "counts"}</text>',
                   '</svg>'))
     return "\n".join(lines).encode("utf-8")
 
@@ -554,7 +556,7 @@ def spectrum_figure(cube, roi=None, points=None, m=None, q=None, channel_range=N
     # go.Scatter (not px.line): px.line wants a pandas frame for plain arrays
     fig = go.Figure(go.Scatter(x=x, y=spec, mode="lines"))
     fig.update_layout(title=selection, xaxis_title=xlab,
-                      yaxis_title="log1p(sum counts)" if log else "sum counts",
+                      yaxis_title="log1p(counts)" if log else "counts",
                       margin=dict(l=50, r=10, t=55, b=30))
     if channel_range:
         start, end = channel_range
@@ -929,6 +931,8 @@ def build_app(cube=None):
                 dbc.Col(html.H4("XRF Spectrum", style={"color": _ACCENT}),
                         width={"size": 6, "offset": 3}),
                 dcc.Graph(id="spectrum", style={"height": "60vh"}),
+                dbc.Button("Download spectrum (CSV + JSON)", id="download-spectrum",
+                           n_clicks=0, outline=True, color="info", className="w-100"),
                 html.B("ROI (rows y, cols x) → spectrum"),
                 dbc.Row(className="g-2 mb-2", children=[
                     dbc.Col([dbc.Label("x0", html_for="roi-x0"), dbc.Input(id="roi-x0", type="number", value=0)], width=6),
@@ -1041,6 +1045,7 @@ def build_app(cube=None):
         dcc.Store(id="cal-input-store", data=None),
         dcc.Store(id="gen", data=0),
         dcc.Download(id="map-download"),
+        dcc.Download(id="spectrum-download"),
         dcc.Download(id="elemental-download-data"),
         dcc.Store(id="map-reset-store", data=0),
         dcc.Store(id="map-bind-store", data=0),
@@ -1173,6 +1178,78 @@ def build_app(cube=None):
         png = _map_png_bytes(image, colorscale or "Greys_r", zmin, zmax, bool(log),
                              overlay=overlay)
         return dcc.send_bytes(png, "xrf_map.png")
+
+    @app.callback(Output("spectrum-download", "data"),
+                  Input("download-spectrum", "n_clicks"),
+                  State("roi-store", "data"), State("points-store", "data"),
+                  State("ch-store", "data"), State("log", "value"),
+                  State("cal-store", "data"), State("xmode-store", "data"),
+                  State("lasso-active", "data"), State("lasso-visible", "data"),
+                  prevent_initial_call=True)
+    def _download_spectrum(_n, roi, pts, channels, log, calibration, xmode,
+                           lasso_active, lasso_visible):
+        c = state["cube"]
+        if c is None:
+            return no_update
+        H, W, _ = c.shape
+        if pts:
+            pts = [p for p in pts if 0 <= p[0] < H and 0 <= p[1] < W] or None
+        m, q = (calibration or {}).get("m"), (calibration or {}).get("q")
+        grid = _active_grid(calibration)
+        with state_lock:
+            lasso_cells = (state["lasso_cells"]
+                           if (lasso_active and lasso_visible) else None)
+        rev = state["revision"]
+        # same selection cascade as _spec_figure: lasso > points > ROI > full
+        if lasso_cells:
+            spec = _cached_spectrum(c, rev, roi, None, lasso_cells)
+            selection = {"type": "lasso", "cell_count": len(lasso_cells)}
+        elif pts:
+            spec = _cached_spectrum(c, rev, roi, pts)
+            selection = {"type": "points", "count": len(pts),
+                         "points_row_col": [[int(p[0]), int(p[1])] for p in pts]}
+        elif roi and list(roi) != [0, H, 0, W]:
+            spec = _cached_spectrum(c, rev, roi, None)
+            selection = {"type": "roi", "y0": int(roi[0]), "y1": int(roi[1]),
+                         "x0": int(roi[2]), "x1": int(roi[3])}
+        else:
+            spec = _cached_spectrum(c, rev, None, None)
+            selection = {"type": "full_field", "shape": [int(H), int(W)]}
+        spec = np.asarray(spec)
+        # channels always; energy column whenever the cube is calibrated
+        energy, energy_axis = None, None
+        if m is not None:
+            energy = calibrate(len(spec), m, q or 0.0)
+            energy_axis = f"linear, m={m}, q={q or 0.0} (keV per channel)"
+        elif grid is not None and grid.shape[0] == len(spec):
+            energy = np.asarray(grid, dtype=np.float64)
+            energy_axis = "file energy grid"
+        out = StringIO()
+        writer = csv.writer(out)
+        writer.writerow(["channel", "energy_keV", "counts"]
+                        if energy is not None else ["channel", "counts"])
+        for i in range(len(spec)):
+            if energy is not None:
+                writer.writerow([i, f"{energy[i]:.10g}", int(spec[i])])
+            else:
+                writer.writerow([i, int(spec[i])])
+        meta = {
+            "source_file": state.get("name"),
+            "cube_shape": [int(v) for v in c.shape],
+            "selection": selection,
+            "display_channel_range": ([int(channels[0]), int(channels[1])]
+                                      if channels else None),
+            "counts": "raw counts summed over the selected cells",
+            "log1p_in_plot": bool(log),
+            "energy_axis": energy_axis,
+            "calibration": {"m": m, "q": q or 0.0} if m is not None else None,
+            "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        archive = BytesIO()
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+            bundle.writestr("spectrum.csv", out.getvalue().encode("utf-8"))
+            bundle.writestr("metadata.json", json.dumps(meta, indent=2).encode("utf-8"))
+        return dcc.send_bytes(archive.getvalue(), "xrf_spectrum.zip")
 
     @app.callback(Output("spectrum", "figure"),
                   Input("roi-store", "data"), Input("points-store", "data"),

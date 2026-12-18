@@ -165,7 +165,7 @@ def test_spectrum_figure_matches_golden(cube, golden):
     assert "Points" in spectrum_figure(cube, points=[[10, 30]]).layout.title.text
     logged = spectrum_figure(cube, roi=[10, 20, 30, 40], log=True)
     np.testing.assert_allclose(np.asarray(logged.data[0].y), np.log1p(spec))
-    assert logged.layout.yaxis.title.text == "log1p(sum counts)"
+    assert logged.layout.yaxis.title.text == "log1p(counts)"
 
 
 def test_roi_from_relayout():
@@ -445,7 +445,7 @@ def test_http_map_controls_and_calibration(cube):
         {}, "cal-store.data")
     assert spectrum["layout"]["xaxis"]["title"]["text"] == "E (keV; m=0.5, q=1.0)"
     assert spectrum["layout"]["xaxis"]["range"] == [0.75, 256.75]
-    assert spectrum["layout"]["yaxis"]["title"]["text"] == "log1p(sum counts)"
+    assert spectrum["layout"]["yaxis"]["title"]["text"] == "log1p(counts)"
 
 
 def test_xrf_line_select_applies_calibrated_energy_width(cube):
@@ -498,7 +498,7 @@ def test_elemental_gallery_full_field_scale_and_zip(cube):
                                            for item in (spec["output"] if isinstance(spec["output"], list)
                                                         else [spec["output"]])))
     spectrum_fig = spectrum_figure_callback(metadata, 0, [])
-    assert spectrum_fig.layout.title.text.startswith("Full-field spectrum — Al (Ka)")
+    assert spectrum_fig.layout.title.text.startswith("Total spectrum — Al (Ka)")
     assert spectrum_fig.layout.xaxis.title.text == "Energy (keV)"
     assert spectrum_fig.layout.shapes[0].type == "rect"
 
@@ -1392,6 +1392,50 @@ def test_lasso_and_energy_flow_over_http(cube):
                           "cal-store.data": None},
                          "apply-energy.n_clicks")
     assert out == (None, None, None, "Apply calibration first")
+
+
+def test_download_spectrum_csv_json_and_selection_metadata(cube):
+    from xrf_visualizer.processing import spectrum_from_roi
+    app = build_app(cube)
+    h, w, c = cube.shape
+    data = _http_callback(app, "spectrum-download.data",
+        {"download-spectrum.n_clicks": 1},
+        {"ch-store.data": None, "cal-store.data": None, "xmode-store.data": False,
+         "lasso-active.data": False, "lasso-visible.data": False},
+        "download-spectrum.n_clicks")
+    assert data["filename"] == "xrf_spectrum.zip"
+    with ZipFile(BytesIO(base64.b64decode(data["content"]))) as bundle:
+        assert sorted(bundle.namelist()) == ["metadata.json", "spectrum.csv"]
+        csv_text = bundle.read("spectrum.csv").decode("utf-8")
+        meta = json.loads(bundle.read("metadata.json"))
+    lines = csv_text.strip().splitlines()
+    assert lines[0] == "channel,counts"
+    assert len(lines) == c + 1
+    full = np.asarray(spectrum_from_roi(cube, 0, h, 0, w))
+    assert [int(line.split(",")[1]) for line in lines[1:]] == [int(v) for v in full]
+    assert meta["selection"] == {"type": "full_field", "shape": [h, w]}
+    assert meta["energy_axis"] is None and meta["calibration"] is None
+
+    cal = {"m": 0.01, "q": 0.5}
+    data = _http_callback(app, "spectrum-download.data",
+        {"download-spectrum.n_clicks": 1},
+        {"roi-store.data": [2, 5, 3, 8], "ch-store.data": [10, 20],
+         "log.value": ["log"], "cal-store.data": cal, "xmode-store.data": True,
+         "lasso-active.data": False, "lasso-visible.data": False},
+        "download-spectrum.n_clicks")
+    with ZipFile(BytesIO(base64.b64decode(data["content"]))) as bundle:
+        csv_text = bundle.read("spectrum.csv").decode("utf-8")
+        meta = json.loads(bundle.read("metadata.json"))
+    lines = csv_text.strip().splitlines()
+    assert lines[0] == "channel,energy_keV,counts"
+    assert float(lines[1].split(",")[1]) == pytest.approx(0.5)
+    assert float(lines[11].split(",")[1]) == pytest.approx(0.6)
+    assert meta["selection"] == {"type": "roi", "y0": 2, "y1": 5, "x0": 3, "x1": 8}
+    assert meta["log1p_in_plot"] is True
+    assert meta["display_channel_range"] == [10, 20]
+    assert meta["calibration"] == {"m": 0.01, "q": 0.5}
+    roi_spec = np.asarray(spectrum_from_roi(cube, 2, 5, 3, 8))
+    assert [int(line.split(",")[2]) for line in lines[1:]] == [int(v) for v in roi_spec]
 
 
 if __name__ == "__main__":
