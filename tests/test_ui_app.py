@@ -762,7 +762,7 @@ def test_build_app_empty():
                                 False, False, False, 0)
     assert not f.data
     f = _cb(app, "spectrum.figure")([0, 0, 0, 0], [], [0, 0], [], None, None, 0,
-                                    False, False, 0)
+                                    False, False, 0, [])
     assert not f.data
 
 
@@ -985,6 +985,59 @@ def test_ch_from_relayout_half_pixel_round_trip():
     # non-uniform file grid (F4): invert with searchsorted
     grid = np.linspace(0.0, 10.0, 11)  # 1.0 keV per channel
     assert _ch_from_relayout({"xrange": [2.5, 6.5]}, 11, energy=grid) == [3, 7]
+
+
+def test_spectrum_rescale_y_on_zoom():
+    # 0.1.6: "Rescale Y on zoom" fits the y-axis to the selected energy window
+    from xrf_visualizer.processing import spectrum_from_roi
+    c2 = np.zeros((4, 4, 8), dtype=np.float32)
+    c2[:, :, 0:4] = 10.0
+    c2[:, :, 4:8] = 5.0
+    full = np.asarray(spectrum_from_roi(c2, 0, 4, 0, 4))
+    # default behavior unchanged: full-spectrum autorange, no fixed y range
+    fig = spectrum_figure(c2, channel_range=(4, 8))
+    assert fig.layout.yaxis.range is None
+    # rescale ON: y fits the window (sum 80), not the global max (sum 160)
+    fig = spectrum_figure(c2, channel_range=(4, 8), rescale_y=True)
+    assert list(fig.layout.yaxis.range) == [0, float(np.max(full[4:8])) * 1.05]
+    assert fig.layout.yaxis.range[1] == 84.0
+    # rescale ON but no window active: unchanged
+    fig = spectrum_figure(c2, rescale_y=True)
+    assert fig.layout.yaxis.range is None
+    # rescale works on the log1p scale too
+    fig = spectrum_figure(c2, channel_range=(4, 8), log=True, rescale_y=True)
+    assert list(fig.layout.yaxis.range) == [0, float(np.log1p(np.max(full[4:8]))) * 1.05]
+    # a zero-count window keeps the default autorange
+    c3 = np.zeros((4, 4, 8), dtype=np.float32)
+    c3[:, :, 0:2] = 7.0
+    fig = spectrum_figure(c3, channel_range=(4, 8), rescale_y=True)
+    assert fig.layout.yaxis.range is None
+
+
+def test_rescale_y_checkbox_layout_and_callback(cube):
+    # the checkbox exists, is checked by default, and drives the figure
+    app = build_app(cube)
+    box = _component(app.layout, "rescale-y")
+    assert box is not None and box.__class__.__name__ == "Checklist"
+    assert box.value == ["rescale-y"]
+    assert box.options == [{"label": "Rescale Y on zoom", "value": "rescale-y"}]
+    from xrf_visualizer.processing import spectrum_from_roi
+    spec = np.asarray(spectrum_from_roi(cube, 0, H, 0, W))
+    window_max = float(np.max(spec[100:200]))
+    on = _http_callback(app, "spectrum.figure",
+        {"roi-store.data": None, "points-store.data": [], "ch-store.data": [100, 200],
+         "log.value": [], "gen.data": 0, "rescale-y.value": ["rescale-y"]},
+        {"cal-store.data": None, "xmode-store.data": False,
+         "lasso-active.data": False, "lasso-visible.data": False},
+        "rescale-y.value")
+    assert on["layout"]["yaxis"]["range"] == [0, window_max * 1.05]
+    off = _http_callback(app, "spectrum.figure",
+        {"roi-store.data": None, "points-store.data": [], "ch-store.data": [100, 200],
+         "log.value": [], "gen.data": 0, "rescale-y.value": []},
+        {"cal-store.data": None, "xmode-store.data": False,
+         "lasso-active.data": False, "lasso-visible.data": False},
+        "rescale-y.value")
+    assert "range" not in off["layout"]["yaxis"]
 
 
 def test_roi_round_trip_half_pixel():

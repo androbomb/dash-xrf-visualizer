@@ -520,13 +520,16 @@ def map_figure(cube, ch_start, ch_end, zmin=None, zmax=None,
 
 
 def spectrum_figure(cube, roi=None, points=None, m=None, q=None, channel_range=None,
-                    log=False, show_energy=True, grid=None, spectrum=None, lasso=False):
+                    log=False, show_energy=True, grid=None, spectrum=None, lasso=False,
+                    rescale_y=False):
     """Current spectrum: plain float64 pixel sum (lasso, then points, win over ROI).
 
     With m != 0 the x-axis is the calibrated energy axis E = m*i + q (keV);
     with a file energy grid it is that grid (F4); with show_energy=False the
     axis is always raw ADC channels (the calibration-check toggle).
     ``spectrum``: precomputed (C,) sum from the UI cache; None -> reduce now.
+    ``rescale_y``: with a channel window active, fit the y-axis to the data
+    inside that window instead of the full-spectrum autorange.
     """
     H, W, C = cube.shape
     if lasso:
@@ -568,6 +571,13 @@ def spectrum_figure(cube, roi=None, points=None, m=None, q=None, channel_range=N
         else:
             limits = [start - 0.5, end - 0.5]
         fig.update_xaxes(range=sorted(limits))
+        if rescale_y and spec is not None and 0 <= start < end <= C:
+            # fit the y-axis to the visible window (spec is already log1p'd
+            # when log=True, so this works in both scales); zero data keeps
+            # the default autorange
+            win_max = float(np.max(spec[start:end]))
+            if win_max > 0:
+                fig.update_yaxes(range=[0, win_max * 1.05])
     return fig
 
 
@@ -896,6 +906,16 @@ def build_app(cube=None):
                                        size="sm", outline=True, color="info"), width=2),
                     dbc.Col(dbc.Button("Reset scale", id="reset-scale", n_clicks=0,
                                        size="sm", outline=True, color="secondary"), width=2),
+                ]),
+                dbc.Row(className="g-2 align-items-end mb-2", children=[
+                    dbc.Col(dcc.Checklist(id="rescale-y",
+                                          options=[{"label": "Rescale Y on zoom",
+                                                    "value": "rescale-y"}],
+                                          value=["rescale-y"],
+                                          labelStyle={"color": "var(--bs-body-color)"}),
+                             width=6),
+                    dbc.Tooltip("Checked: when an energy region is selected (zoom or interval), the spectrum y-axis rescales to the data inside that region. Unchecked: the y-scale stays that of the full spectrum.",
+                                target="rescale-y", placement="top"),
                 ]),
                 html.B("Interval → map"),
                 dbc.Row(className="g-2 align-items-end mb-2", children=[
@@ -1257,9 +1277,10 @@ def build_app(cube=None):
                   Input("cal-store", "data"), Input("xmode-store", "data"),
                   Input("gen", "data"), Input("lasso-active", "data"),
                   Input("lasso-visible", "data"),
-                  Input("lasso-sig", "data"))
+                  Input("lasso-sig", "data"),
+                  Input("rescale-y", "value"))
     def _spec_figure(roi, pts, channels, log, calibration, xmode, _gen,
-                     lasso_active, lasso_visible, _lasso_sig):
+                     lasso_active, lasso_visible, _lasso_sig, rescale_y):
         c, rev = state["cube"], state["revision"]
         if c is None:
             return _empty_figure("No cube loaded")
@@ -1280,12 +1301,13 @@ def build_app(cube=None):
             return spectrum_figure(c, roi=roi, m=m, q=q,
                                    channel_range=channels, log=bool(log),
                                    show_energy=_x_on(xmode, m, grid), grid=grid,
-                                   lasso=True,
+                                   lasso=True, rescale_y=bool(rescale_y),
                                    spectrum=_cached_spectrum(c, rev, roi, None, lasso_cells))
         return spectrum_figure(c, roi=roi, points=pts,
                                m=m, q=q,
                                channel_range=channels, log=bool(log),
                                show_energy=_x_on(xmode, m, grid), grid=grid,
+                               rescale_y=bool(rescale_y),
                                spectrum=_cached_spectrum(c, rev, roi, pts))
 
     @app.callback(Output("roi-store", "data"),
